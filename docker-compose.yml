@@ -1,0 +1,49 @@
+services:
+  ehr-core:
+    build:
+      context: ./services/ehr-core
+      dockerfile: Dockerfile
+    container_name: aegis-ehr-core
+    env_file:
+      - .env
+    environment:
+      EHR_HOST: 0.0.0.0
+      EHR_PORT: 8001
+      EHR_DB_PATH: /data/ehr_core.db
+    ports:
+      - "8001:8001"
+    volumes:
+      - ehr_data:/data
+
+  ai-gateway:
+    build:
+      context: ./services/ai-gateway
+      dockerfile: Dockerfile
+    container_name: aegis-ai-gateway
+    depends_on:
+      - ehr-core
+    env_file:
+      - .env
+    environment:
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 8000
+      EHR_CORE_URL: http://ehr-core:8001
+      SOC_DB_PATH: /data/security_soc.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - soc_data:/data
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aegis-frontend
+    depends_on:
+      - ai-gateway
+    ports:
+      - "5173:5173"
+
+volumes:
+  ehr_data:
+  soc_data:

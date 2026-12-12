@@ -1,0 +1,103 @@
+{
+  "version": "1.0.0",
+  "window_seconds": 60,
+  "classes": [
+    "NORMAL",
+    "BOLA_IDOR",
+    "BFLA",
+    "BOPLA_MASS_ASSIGNMENT",
+    "INSIDER_ABUSE"
+  ],
+  "features": [
+    {
+      "name": "role_code",
+      "type": "int",
+      "description": "Mã vai trò: 0=ANON, 1=PATIENT, 2=NURSE, 3=DOCTOR, 4=ADMIN"
+    },
+    {
+      "name": "http_method_write",
+      "type": "int",
+      "description": "1 nếu là POST/PUT/PATCH/DELETE, 0 nếu là GET"
+    },
+    {
+      "name": "is_sensitive_endpoint",
+      "type": "int",
+      "description": "1 nếu truy cập bệnh án, kết quả xét nghiệm, đơn thuốc hoặc export"
+    },
+    {
+      "name": "is_admin_or_privileged_endpoint",
+      "type": "int",
+      "description": "1 nếu là endpoint đặc quyền (admin export, kê đơn, xóa)"
+    },
+    {
+      "name": "role_endpoint_mismatch",
+      "type": "int",
+      "description": "1 nếu vai trò JWT không phù hợp chức năng endpoint (tín hiệu BFLA)"
+    },
+    {
+      "name": "owner_mismatch",
+      "type": "int",
+      "description": "1 nếu PATIENT truy cập tài nguyên không phải của mình (tín hiệu BOLA)"
+    },
+    {
+      "name": "unassigned_patient_access",
+      "type": "int",
+      "description": "1 nếu DOCTOR truy cập hồ sơ bệnh nhân không nằm trong danh sách phụ trách"
+    },
+    {
+      "name": "cross_department_access",
+      "type": "int",
+      "description": "1 nếu truy cập hồ sơ thuộc khoa khác khoa làm việc của user"
+    },
+    {
+      "name": "off_shift_access",
+      "type": "int",
+      "description": "1 nếu truy cập ngoài khung giờ ca trực của nhân viên y tế"
+    },
+    {
+      "name": "suspicious_body_field_count",
+      "type": "int",
+      "description": "Số trường nhạy cảm bị chèn trong JSON payload (role, department_id, assigned_doctor_id, status...)"
+    },
+    {
+      "name": "req_count_60s",
+      "type": "int",
+      "description": "Tổng số request của user trong cửa sổ trượt 60 giây"
+    },
+    {
+      "name": "unique_resource_ids_60s",
+      "type": "int",
+      "description": "Số lượng ID hồ sơ/bệnh nhân khác nhau đã truy cập trong 60 giây"
+    },
+    {
+      "name": "sequential_id_ratio_60s",
+      "type": "float",
+      "description": "Tỷ lệ bước nhảy ID liên tiếp (|id[t] - id[t-1]| == 1) trong 60 giây (tín hiệu ID enumeration)"
+    },
+    {
+      "name": "owner_mismatch_ratio_60s",
+      "type": "float",
+      "description": "Tỷ lệ request sai chủ sở hữu trong 60 giây"
+    },
+    {
+      "name": "cross_dept_ratio_60s",
+      "type": "float",
+      "description": "Tỷ lệ request chéo khoa trong 60 giây"
+    },
+    {
+      "name": "unassigned_ratio_60s",
+      "type": "float",
+      "description": "Tỷ lệ truy cập bệnh nhân không phụ trách trong 60 giây"
+    },
+    {
+      "name": "error_4xx_ratio_60s",
+      "type": "float",
+      "description": "Tỷ lệ phản hồi 401/403/404 trong 60 giây (tín hiệu dò endpoint/ID)"
+    },
+    {
+      "name": "avg_inter_request_ms_60s",
+      "type": "float",
+      "description": "Khoảng thời gian trung bình (ms) giữa các request liên tiếp (thấp bất thường = script tự động)"
+    }
+  ]
+}

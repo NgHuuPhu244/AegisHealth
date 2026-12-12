@@ -1,0 +1,433 @@
+from __future__ import annotations
+
+import json
+import time
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+import jwt
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+
+from .config import GatewaySettings, get_gateway_settings
+from .context_client import EhrContextClient
+from .database import SocBase, make_soc_session_factory
+from .detector import HybridRiskEngine
+from .models import RevokedToken, SecurityEvent
+from .routers import soc
+from .window_tracker import SlidingWindowTracker, parse_resource_target
+from .ws_manager import TelemetryWsManager
+
+HOP_BY_HOP_HEADERS = {
+    "host",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+}
+
+
+def _extract_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _decode_jwt_soft(authorization: str | None, secret: str, algorithm: str) -> dict[str, Any] | None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        return jwt.decode(token, secret, algorithms=[algorithm])
+    except jwt.InvalidTokenError:
+        return None
+
+
+def create_gateway_app(
+    settings: GatewaySettings | None = None,
+    ehr_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    cfg = settings or get_gateway_settings()
+    engine, session_local = make_soc_session_factory(cfg.database_url)
+    detector = HybridRiskEngine(ml_model_path=cfg.ml_model_path)
+    window_tracker = SlidingWindowTracker(window_seconds=60.0)
+    ws_manager = TelemetryWsManager()
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        SocBase.metadata.create_all(bind=engine)
+        with session_local() as db:
+            soc.get_or_create_policy(
+                db, cfg.default_security_mode, cfg.alert_threshold, cfg.block_threshold, cfg.auto_revoke_threshold
+            )
+        http_client = httpx.AsyncClient(
+            base_url=cfg.ehr_core_url,
+            transport=ehr_transport,
+            timeout=10.0,
+        )
+        application.state.http_client = http_client
+        application.state.context_client = EhrContextClient(
+            http_client=http_client,
+            internal_service_key=cfg.internal_service_key,
+        )
+        yield
+        await http_client.aclose()
+        engine.dispose()
+
+    application = FastAPI(
+        title="AegisHealth — AI Security Gateway",
+        version="1.0.0",
+        description="Reverse Proxy & AI Behavioral Authorization Detection Gateway cho hệ thống Hồ sơ Y tế.",
+        lifespan=lifespan,
+    )
+    application.state.settings = cfg
+    application.state.soc_engine = engine
+    application.state.soc_session_local = session_local
+    application.state.detector = detector
+    application.state.window_tracker = window_tracker
+    application.state.ws_manager = ws_manager
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_allow_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    application.include_router(soc.router)
+
+    @application.websocket("/ws/telemetry")
+    async def ws_telemetry(websocket: WebSocket):
+        await ws_manager.connect(websocket)
+        try:
+            while True:
+                # Giữ kết nối sống; client có thể gửi ping text tùy ý
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            ws_manager.disconnect(websocket)
+        except Exception:
+            ws_manager.disconnect(websocket)
+
+    @application.api_route(
+        "/api/v1/{proxy_path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    )
+    async def proxy_ehr_api(proxy_path: str, request: Request):
+        t0 = time.perf_counter()
+        full_path = f"/api/v1/{proxy_path}"
+        client_ip = _extract_client_ip(request)
+        raw_body = await request.body()
+
+        body_json: dict[str, Any] | None = None
+        if raw_body and "application/json" in request.headers.get("content-type", "").lower():
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    body_json = parsed
+            except Exception:
+                body_json = None
+
+        claims = _decode_jwt_soft(request.headers.get("authorization"), cfg.jwt_secret, cfg.jwt_algorithm)
+        user_id = int(claims["sub"]) if claims and str(claims.get("sub", "")).isdigit() else None
+        user_email = claims.get("email") if claims else None
+        user_role = str(claims.get("role", "ANON")) if claims else "ANON"
+        jti = claims.get("jti") if claims else None
+
+        with session_local() as db:
+            policy = soc.get_or_create_policy(
+                db, cfg.default_security_mode, cfg.alert_threshold, cfg.block_threshold, cfg.auto_revoke_threshold
+            )
+            security_mode = policy.mode
+            alert_threshold = policy.alert_threshold
+            block_threshold = policy.block_threshold
+            auto_revoke_threshold = policy.auto_revoke_threshold
+
+            # 1. Kiểm tra JWT đã bị thu hồi trước đó chưa
+            revoked_row = None
+            if jti:
+                revoked_row = db.scalar(select(RevokedToken).where(RevokedToken.jti == jti))
+
+        if revoked_row is not None:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            event_payload = await _persist_and_broadcast(
+                session_local=session_local,
+                ws_manager=ws_manager,
+                client_ip=client_ip,
+                method=request.method,
+                path=full_path,
+                status_code=401,
+                user_id=user_id,
+                user_email=user_email,
+                user_role=user_role,
+                jti=jti,
+                risk_score=100.0,
+                predicted_class="REVOKED_SESSION",
+                decision="REVOKED_TOKEN",
+                security_mode=security_mode,
+                model_engine=detector.model_engine,
+                latency_ms=latency_ms,
+                reasons=[f"JWT đã bị thu hồi trước đó: {revoked_row.reason}"],
+                features={},
+            )
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "detail": "Phiên làm việc (JWT) đã bị Aegis AI Security Gateway thu hồi do hành vi bất thường.",
+                    "event_id": event_payload["id"],
+                    "reason": revoked_row.reason,
+                },
+                headers={"X-Aegis-Decision": "REVOKED_TOKEN", "X-Aegis-Risk-Score": "100.0"},
+            )
+
+        # 2. Tra cứu ngữ cảnh bệnh viện từ EHR Internal Context API (có TTL cache)
+        ctx_client: EhrContextClient = request.app.state.context_client
+        user_ctx = await ctx_client.get_user_context(user_id) if user_id is not None else None
+        resource_type, resource_id = parse_resource_target(full_path)
+        resource_ctx = (
+            await ctx_client.get_resource_context(resource_type, resource_id)
+            if resource_type and resource_id is not None
+            else None
+        )
+
+        # Hỗ trợ header tùy chọn X-Demo-Hour (0..23) để kiểm thử ca trực đêm khi demo ban ngày
+        simulated_hour: int | None = None
+        raw_sim_hour = request.headers.get("x-demo-hour")
+        if raw_sim_hour and raw_sim_hour.isdigit():
+            h = int(raw_sim_hour)
+            if 0 <= h <= 23:
+                simulated_hour = h
+
+        # 3. Trích xuất 18 đặc trưng hành vi cửa sổ trượt 60s
+        actor_key = f"user:{user_id}" if user_id is not None else f"ip:{client_ip}"
+        features, window_sample = window_tracker.extract_features(
+            actor_key=actor_key,
+            method=request.method,
+            path=full_path,
+            role=user_role,
+            user_ctx=user_ctx,
+            resource_ctx=resource_ctx,
+            resource_id=resource_id,
+            body_json=body_json,
+            simulated_hour=simulated_hour,
+        )
+
+        # 4. Chấm điểm rủi ro & giải thích AI
+        detection = detector.evaluate(
+            features=features,
+            role=user_role,
+            path=full_path,
+            resource_ctx=resource_ctx,
+        )
+
+        # 5. Ra quyết định theo chế độ MONITOR vs ENFORCE
+        decision = "ALLOW"
+        if detection.risk_score >= auto_revoke_threshold and security_mode == "ENFORCE":
+            decision = "BLOCK_AND_REVOKE"
+        elif detection.risk_score >= block_threshold and security_mode == "ENFORCE":
+            decision = "BLOCK"
+        elif detection.risk_score >= alert_threshold:
+            decision = "ALERT"
+
+        if decision in {"BLOCK", "BLOCK_AND_REVOKE"}:
+            window_sample.status_code = 403
+            if decision == "BLOCK_AND_REVOKE" and jti:
+                with session_local() as db:
+                    exists = db.scalar(select(RevokedToken).where(RevokedToken.jti == jti))
+                    if exists is None:
+                        db.add(
+                            RevokedToken(
+                                jti=jti,
+                                user_email=user_email,
+                                user_role=user_role,
+                                reason=f"Tự động thu hồi ({detection.predicted_class}, risk={detection.risk_score})",
+                                revoked_by="AI_AUTO",
+                            )
+                        )
+                        db.commit()
+
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            event_payload = await _persist_and_broadcast(
+                session_local=session_local,
+                ws_manager=ws_manager,
+                client_ip=client_ip,
+                method=request.method,
+                path=full_path,
+                status_code=403,
+                user_id=user_id,
+                user_email=user_email,
+                user_role=user_role,
+                jti=jti,
+                risk_score=detection.risk_score,
+                predicted_class=detection.predicted_class,
+                decision=decision,
+                security_mode=security_mode,
+                model_engine=detection.model_engine,
+                latency_ms=latency_ms,
+                reasons=detection.reasons,
+                features=features,
+            )
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "Yêu cầu bị chặn bởi Aegis AI Security Gateway.",
+                    "decision": decision,
+                    "predicted_class": detection.predicted_class,
+                    "risk_score": detection.risk_score,
+                    "reasons": detection.reasons,
+                    "event_id": event_payload["id"],
+                },
+                headers={
+                    "X-Aegis-Decision": decision,
+                    "X-Aegis-Risk-Score": str(detection.risk_score),
+                    "X-Aegis-Class": detection.predicted_class,
+                },
+            )
+
+        # 6. Chuyển tiếp HTTP Request sang EHR Core
+        forward_headers = {
+            k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP_HEADERS
+        }
+        forward_headers["X-Forwarded-For"] = client_ip
+        forward_headers["X-Aegis-Gateway"] = "1"
+
+        http_client: httpx.AsyncClient = request.app.state.http_client
+        try:
+            upstream = await http_client.request(
+                method=request.method,
+                url=full_path,
+                params=request.query_params,
+                content=raw_body,
+                headers=forward_headers,
+            )
+        except httpx.HTTPError as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            await _persist_and_broadcast(
+                session_local=session_local,
+                ws_manager=ws_manager,
+                client_ip=client_ip,
+                method=request.method,
+                path=full_path,
+                status_code=502,
+                user_id=user_id,
+                user_email=user_email,
+                user_role=user_role,
+                jti=jti,
+                risk_score=detection.risk_score,
+                predicted_class=detection.predicted_class,
+                decision="UPSTREAM_ERROR",
+                security_mode=security_mode,
+                model_engine=detection.model_engine,
+                latency_ms=latency_ms,
+                reasons=[f"Không thể kết nối tới EHR Core ({cfg.ehr_core_url}): {exc}"],
+                features=features,
+            )
+            return JSONResponse(
+                status_code=502,
+                content={"detail": f"AI Gateway không thể kết nối tới EHR Core tại {cfg.ehr_core_url}."},
+            )
+
+        window_sample.status_code = upstream.status_code
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        await _persist_and_broadcast(
+            session_local=session_local,
+            ws_manager=ws_manager,
+            client_ip=client_ip,
+            method=request.method,
+            path=full_path,
+            status_code=upstream.status_code,
+            user_id=user_id,
+            user_email=user_email,
+            user_role=user_role,
+            jti=jti,
+            risk_score=detection.risk_score,
+            predicted_class=detection.predicted_class,
+            decision=decision,
+            security_mode=security_mode,
+            model_engine=detection.model_engine,
+            latency_ms=latency_ms,
+            reasons=detection.reasons,
+            features=features,
+        )
+
+        resp_headers = {
+            k: v
+            for k, v in upstream.headers.items()
+            if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() != "content-encoding"
+        }
+        resp_headers["X-Aegis-Decision"] = decision
+        resp_headers["X-Aegis-Risk-Score"] = str(detection.risk_score)
+        resp_headers["X-Aegis-Class"] = detection.predicted_class
+
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            headers=resp_headers,
+            media_type=upstream.headers.get("content-type"),
+        )
+
+    return application
+
+
+async def _persist_and_broadcast(
+    *,
+    session_local,
+    ws_manager: TelemetryWsManager,
+    client_ip: str,
+    method: str,
+    path: str,
+    status_code: int,
+    user_id: int | None,
+    user_email: str | None,
+    user_role: str,
+    jti: str | None,
+    risk_score: float,
+    predicted_class: str,
+    decision: str,
+    security_mode: str,
+    model_engine: str,
+    latency_ms: float,
+    reasons: list[str],
+    features: dict[str, Any],
+) -> dict[str, Any]:
+    with session_local() as db:
+        ev = SecurityEvent(
+            client_ip=client_ip,
+            method=method,
+            path=path,
+            status_code=status_code,
+            user_id=user_id,
+            user_email=user_email,
+            user_role=user_role,
+            jti=jti,
+            risk_score=risk_score,
+            predicted_class=predicted_class,
+            decision=decision,
+            security_mode=security_mode,
+            model_engine=model_engine,
+            latency_ms=latency_ms,
+            reasons_json=json.dumps(reasons, ensure_ascii=False),
+            features_json=json.dumps(features, ensure_ascii=False),
+        )
+        db.add(ev)
+        db.commit()
+        db.refresh(ev)
+        payload = soc.serialize_event(ev)
+
+    await ws_manager.broadcast({"type": "security_event", "event": payload})
+    return payload
+
+
+app = create_gateway_app()

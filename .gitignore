@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+*.egg-info/
+
+# Databases & runtime data
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/
+
+# Environment files
+.env
+.env.local
+frontend/.env
+frontend/.env.local
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+
+# ML generated large outputs (keep schema & metrics if tracked explicitly)
+ml/datasets/*.csv
+ml/models/*.joblib
+ml/reports/*.png
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
