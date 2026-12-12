@@ -24,6 +24,7 @@ frontend/.env.local
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
+*.tsbuildinfo
 npm-debug.log*
 
 # ML generated large outputs (keep schema & metrics if tracked explicitly)
