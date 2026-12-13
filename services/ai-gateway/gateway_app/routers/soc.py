@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -251,3 +252,35 @@ async def proxy_patch_lab_config(payload: LabConfigPatch, request: Request):
     if updated is None:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Không thể cập nhật Lab Config trên EHR Core.")
     return updated
+
+
+@router.get("/ml-metrics")
+def get_ml_metrics(request: Request):
+    """Trả về báo cáo thực nghiệm mô hình AI/ML (Precision, Recall, F1, ROC-AUC, Confusion Matrix, Feature Importance)."""
+    cfg = request.app.state.settings
+    detector = request.app.state.detector
+    metrics_path = Path(cfg.ml_metrics_path) if cfg.ml_metrics_path else None
+    if not metrics_path or not metrics_path.exists():
+        return {
+            "available": False,
+            "model_engine": detector.model_engine,
+            "message": "Chưa có file metrics.json. Hãy chạy: python ml/train_models.py",
+        }
+    data = json.loads(metrics_path.read_text(encoding="utf-8"))
+    return {
+        "available": True,
+        "model_engine": detector.model_engine,
+        **data,
+    }
+
+
+@router.post("/reload-model")
+def reload_ml_model(request: Request):
+    """Nạp lại model Ensemble `.joblib` mà không cần khởi động lại Gateway."""
+    detector = request.app.state.detector
+    loaded = detector.reload_model()
+    return {
+        "reloaded": loaded,
+        "model_engine": detector.model_engine,
+        "model_path": str(detector.ml_model_path) if detector.ml_model_path else None,
+    }
