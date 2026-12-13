@@ -210,6 +210,12 @@ export function SocWorkspace({ gatewayUrl }: Props) {
           <div className="text-slate-600">
             Engine: <code className="font-mono text-slate-800">{health?.model_engine || "..."}</code>
           </div>
+          <div className="text-slate-600">
+            DB:{" "}
+            <code className="font-mono font-semibold text-teal-800 uppercase">
+              EHR:{health?.ehr_info?.database_backend || "?"} / SOC:{health?.database_backend || "?"}
+            </code>
+          </div>
         </div>
 
         <div className="flex items-center gap-2">

@@ -94,6 +94,7 @@ async def gateway_health(request: Request, db: Session = Depends(get_soc_db)):
     return {
         "status": "ok" if ehr_ok else "degraded",
         "service": "ai-security-gateway",
+        "database_backend": cfg.db_backend,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "ehr_core_url": cfg.ehr_core_url,
         "ehr_reachable": ehr_ok,

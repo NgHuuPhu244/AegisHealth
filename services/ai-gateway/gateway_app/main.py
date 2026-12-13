@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from .config import GatewaySettings, get_gateway_settings
 from .context_client import EhrContextClient
-from .database import SocBase, make_soc_session_factory
+from .database import SocBase, ensure_mysql_database_exists, make_soc_session_factory
 from .detector import HybridRiskEngine
 from .models import RevokedToken, SecurityEvent
 from .routers import soc
@@ -66,6 +66,7 @@ def create_gateway_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        ensure_mysql_database_exists(cfg.database_url)
         SocBase.metadata.create_all(bind=engine)
         with session_local() as db:
             soc.get_or_create_policy(

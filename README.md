@@ -71,6 +71,17 @@ Sau khi chạy xong:
 - **AI Security Gateway API & Docs:** http://localhost:8000/docs
 - **EHR Core API & Docs:** http://localhost:8001/docs
 
+### Sử dụng MySQL của Laragon (Khuyến nghị trên máy Windows đã cài Laragon)
+
+Hệ thống hỗ trợ song song **MySQL (Laragon)** và **SQLite**:
+- Nếu để trống `EHR_DATABASE_URL` / `SOC_DATABASE_URL` trong `.env` → tự chạy **SQLite** (không cần cài thêm gì).
+- Nếu đã bật **Laragon (MySQL cổng 3306)** → mở file `.env` và bỏ dấu `#` ở 2 dòng:
+  ```env
+  EHR_DATABASE_URL=mysql+pymysql://root:@127.0.0.1:3306/aegis_ehr
+  SOC_DATABASE_URL=mysql+pymysql://root:@127.0.0.1:3306/aegis_soc
+  ```
+  Khi khởi chạy, backend sẽ **tự động tạo 2 database `aegis_ehr` và `aegis_soc` (`utf8mb4`), tạo đầy đủ bảng và tự seed dữ liệu bệnh viện mẫu**. Mở **HeidiSQL** trong Laragon để xem bảng trực quan.
+
 ### Chạy bằng Docker (Tùy chọn cho máy đã cài Docker Desktop)
 
 ```powershell

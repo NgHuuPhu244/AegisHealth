@@ -20,9 +20,12 @@ class Settings:
     jwt_expire_minutes: int
     internal_service_key: str
     cors_allow_origins: list[str]
+    ehr_database_url: str | None = None
 
     @property
     def database_url(self) -> str:
+        if self.ehr_database_url and self.ehr_database_url.strip():
+            return self.ehr_database_url.strip()
         if self.ehr_db_path == ":memory:":
             return "sqlite:///:memory:"
         path = Path(self.ehr_db_path)
@@ -31,14 +34,25 @@ class Settings:
         path.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{path.as_posix()}"
 
+    @property
+    def db_backend(self) -> str:
+        url = self.database_url.lower()
+        if url.startswith("mysql"):
+            return "mysql"
+        if url.startswith("postgres"):
+            return "postgresql"
+        return "sqlite"
+
 
 def get_settings() -> Settings:
     raw_origins = os.getenv("CORS_ALLOW_ORIGINS", "*")
     origins = [o.strip() for o in raw_origins.split(",") if o.strip()] or ["*"]
+    raw_db_url = os.getenv("EHR_DATABASE_URL", "").strip() or None
     return Settings(
         ehr_host=os.getenv("EHR_HOST", "0.0.0.0"),
         ehr_port=int(os.getenv("EHR_PORT", "8001")),
         ehr_db_path=os.getenv("EHR_DB_PATH", "services/ehr-core/ehr_core.db"),
+        ehr_database_url=raw_db_url,
         jwt_secret=os.getenv("JWT_SECRET", "aegishealth-dev-jwt-secret-change-in-demo-2026"),
         jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
         jwt_expire_minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "480")),

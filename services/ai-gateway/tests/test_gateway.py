@@ -173,3 +173,25 @@ def test_insider_doctor_cross_department_off_shift_detected():
         body = res.json()
         assert body["predicted_class"] == "INSIDER_ABUSE"
         assert body["risk_score"] >= 75.0
+
+
+def test_gateway_mysql_url_override_detection():
+    cfg = GatewaySettings(
+        gateway_host="127.0.0.1",
+        gateway_port=8000,
+        ehr_core_url="http://127.0.0.1:8001",
+        soc_db_path=":memory:",
+        soc_database_url="mysql+pymysql://root:@127.0.0.1:3306/aegis_soc",
+        jwt_secret=SHARED_SECRET,
+        jwt_algorithm="HS256",
+        internal_service_key=SHARED_INTERNAL_KEY,
+        default_security_mode="MONITOR",
+        alert_threshold=50.0,
+        block_threshold=75.0,
+        auto_revoke_threshold=90.0,
+        cors_allow_origins=["*"],
+        ml_model_path="",
+    )
+    assert cfg.database_url == "mysql+pymysql://root:@127.0.0.1:3306/aegis_soc"
+    assert cfg.db_backend == "mysql"
+

@@ -98,3 +98,32 @@ def test_internal_context_api_requires_key_and_returns_context():
         assert res_ctx.status_code == 200
         assert res_ctx.json()["department_id"] == 3
         assert res_ctx.json()["sensitivity_level"] == "RESTRICTED"
+
+
+def test_mysql_database_url_override_and_backend_detection():
+    mysql_settings = Settings(
+        ehr_host="127.0.0.1",
+        ehr_port=8001,
+        ehr_db_path=":memory:",
+        ehr_database_url="mysql+pymysql://root:@127.0.0.1:3306/aegis_ehr",
+        jwt_secret="test-jwt-secret-key-at-least-32-bytes-long",
+        jwt_algorithm="HS256",
+        jwt_expire_minutes=60,
+        internal_service_key="test-internal-key",
+        cors_allow_origins=["*"],
+    )
+    assert mysql_settings.database_url == "mysql+pymysql://root:@127.0.0.1:3306/aegis_ehr"
+    assert mysql_settings.db_backend == "mysql"
+
+    sqlite_settings = Settings(
+        ehr_host="127.0.0.1",
+        ehr_port=8001,
+        ehr_db_path=":memory:",
+        jwt_secret="test-jwt-secret-key-at-least-32-bytes-long",
+        jwt_algorithm="HS256",
+        jwt_expire_minutes=60,
+        internal_service_key="test-internal-key",
+        cors_allow_origins=["*"],
+    )
+    assert sqlite_settings.db_backend == "sqlite"
+

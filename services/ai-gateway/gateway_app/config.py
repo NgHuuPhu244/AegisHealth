@@ -25,9 +25,12 @@ class GatewaySettings:
     auto_revoke_threshold: float
     cors_allow_origins: list[str]
     ml_model_path: str
+    soc_database_url: str | None = None
 
     @property
     def database_url(self) -> str:
+        if self.soc_database_url and self.soc_database_url.strip():
+            return self.soc_database_url.strip()
         if self.soc_db_path == ":memory:":
             return "sqlite:///:memory:"
         path = Path(self.soc_db_path)
@@ -36,6 +39,15 @@ class GatewaySettings:
         path.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{path.as_posix()}"
 
+    @property
+    def db_backend(self) -> str:
+        url = self.database_url.lower()
+        if url.startswith("mysql"):
+            return "mysql"
+        if url.startswith("postgres"):
+            return "postgresql"
+        return "sqlite"
+
 
 def get_gateway_settings() -> GatewaySettings:
     raw_origins = os.getenv("CORS_ALLOW_ORIGINS", "*")
@@ -43,11 +55,13 @@ def get_gateway_settings() -> GatewaySettings:
     mode = os.getenv("DEFAULT_SECURITY_MODE", "MONITOR").strip().upper()
     if mode not in {"MONITOR", "ENFORCE"}:
         mode = "MONITOR"
+    raw_db_url = os.getenv("SOC_DATABASE_URL", "").strip() or None
     return GatewaySettings(
         gateway_host=os.getenv("GATEWAY_HOST", "0.0.0.0"),
         gateway_port=int(os.getenv("GATEWAY_PORT", "8000")),
         ehr_core_url=os.getenv("EHR_CORE_URL", "http://127.0.0.1:8001").rstrip("/"),
         soc_db_path=os.getenv("SOC_DB_PATH", "services/ai-gateway/security_soc.db"),
+        soc_database_url=raw_db_url,
         jwt_secret=os.getenv("JWT_SECRET", "aegishealth-dev-jwt-secret-change-in-demo-2026"),
         jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
         internal_service_key=os.getenv("INTERNAL_SERVICE_KEY", "aegishealth-internal-ctx-key-2026"),

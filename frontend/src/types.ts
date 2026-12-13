@@ -31,6 +31,7 @@ export interface MedicalRecord {
 export interface GatewayHealth {
   status: string;
   service: string;
+  database_backend?: string;
   timestamp: string;
   ehr_core_url: string;
   ehr_reachable: boolean;
@@ -38,6 +39,7 @@ export interface GatewayHealth {
   model_engine: string;
   ws_clients: number;
   ehr_info?: {
+    database_backend?: string;
     counts?: {
       users: number;
       patients: number;

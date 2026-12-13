@@ -6,14 +6,18 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..deps import get_db
+from ..config import Settings
+from ..deps import get_app_settings, get_db
 from ..models import LabSecurityConfig, MedicalRecord, Patient, User
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-def health_check(db: Session = Depends(get_db)):
+def health_check(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+):
     patient_count = db.scalar(select(func.count(Patient.id))) or 0
     record_count = db.scalar(select(func.count(MedicalRecord.id))) or 0
     user_count = db.scalar(select(func.count(User.id))) or 0
@@ -21,6 +25,7 @@ def health_check(db: Session = Depends(get_db)):
     return {
         "status": "ok",
         "service": "ehr-core",
+        "database_backend": settings.db_backend,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "counts": {
             "users": user_count,
