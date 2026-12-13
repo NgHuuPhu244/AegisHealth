@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "trained_at": "2026-12-13T07:14:20.699537+00:00",
+  "trained_at": "2026-12-13T18:08:05.218988+00:00",
   "engine_name": "ml-ensemble-iforest-rf",
   "split_strategy": "GroupShuffleSplit(session_id, test_size=0.20)",
   "dataset": {
@@ -28,6 +28,24 @@
     "roc_auc_ovr_macro": 1.0
   },
   "isolation_forest_binary_roc_auc": 0.9224,
+  "zero_day_evaluation": {
+    "threshold": 78.0,
+    "roc_auc": 0.9686,
+    "detection_rate": 0.9478,
+    "normal_false_positive_rate": 0.0844,
+    "by_scenario": {
+      "COMPROMISED_ADMIN_SCRAPE": {
+        "samples": 623,
+        "avg_anomaly_score": 88.33,
+        "detection_rate_at_78": 0.9037
+      },
+      "API_ENDPOINT_FUZZING_BURST": {
+        "samples": 526,
+        "avg_anomaly_score": 100.0,
+        "detection_rate_at_78": 1.0
+      }
+    }
+  },
   "model_comparison": [
     {
       "model": "Random Forest",

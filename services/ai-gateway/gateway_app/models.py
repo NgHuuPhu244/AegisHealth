@@ -33,6 +33,7 @@ class SecurityEvent(SocBase):
     latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
     reasons_json: Mapped[str] = mapped_column(Text, default="[]")
     features_json: Mapped[str] = mapped_column(Text, default="{}")
+    ml_details_json: Mapped[str] = mapped_column(Text, default="{}")
 
 
 class RevokedToken(SocBase):

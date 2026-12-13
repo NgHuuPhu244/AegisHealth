@@ -48,6 +48,63 @@ DEFAULT_MODEL_OUT = ML_DIR / "models" / "aegis_ensemble.joblib"
 DEFAULT_REPORTS_DIR = ML_DIR / "reports"
 
 
+def _generate_zeroday_eval_samples(seed: int = 999) -> tuple[np.ndarray, list[str]]:
+    """
+    Sinh 2 kịch bản tấn công Zero-Day CHƯA TỪNG CÓ trong tập huấn luyện có giám sát:
+    1. COMPROMISED_ADMIN_SCRAPE: Tài khoản ADMIN bị lộ JWT, cào tuần tự 8-20 hồ sơ tốc độ script (<250ms/req).
+    2. API_ENDPOINT_FUZZING_BURST: Dò quét endpoint/ID gây tỷ lệ lỗi 4xx rất cao ở tốc độ tự động.
+    """
+    import random
+    from generate_dataset import SessionWindow
+
+    rng = random.Random(seed)
+    rows: list[dict[str, float | int]] = []
+    tags: list[str] = []
+
+    # 1. Compromised Admin scraping (60 phiên)
+    for _ in range(60):
+        win = SessionWindow()
+        ts = rng.uniform(0.0, 200.0)
+        start_id = rng.randint(1, 25)
+        n_scrape = rng.randint(10, 20)
+        for idx in range(n_scrape):
+            if idx > 0:
+                ts += rng.uniform(0.04, 0.22)
+            feat = win.record_and_extract(
+                ts=ts, role="ADMIN", http_method_write=0, is_sensitive_endpoint=1,
+                is_admin_or_privileged_endpoint=0, role_endpoint_mismatch=0, owner_mismatch=0,
+                unassigned_patient_access=0, cross_department_access=0, off_shift_access=0,
+                suspicious_body_field_count=0, resource_id=start_id + idx, status_code=200,
+            )
+            if idx >= 5:
+                rows.append(feat)
+                tags.append("COMPROMISED_ADMIN_SCRAPE")
+
+    # 2. Automated 4xx endpoint/ID fuzzing burst (60 phiên)
+    for _ in range(60):
+        win = SessionWindow()
+        ts = rng.uniform(0.0, 200.0)
+        role = rng.choice(["DOCTOR", "NURSE", "ADMIN"])
+        n_fuzz = rng.randint(10, 18)
+        for idx in range(n_fuzz):
+            if idx > 0:
+                ts += rng.uniform(0.03, 0.18)
+            feat = win.record_and_extract(
+                ts=ts, role=role, http_method_write=0, is_sensitive_endpoint=1,
+                is_admin_or_privileged_endpoint=0, role_endpoint_mismatch=0, owner_mismatch=0,
+                unassigned_patient_access=0, cross_department_access=0, off_shift_access=1,
+                suspicious_body_field_count=0, resource_id=100 + idx, status_code=404,
+            )
+            if idx >= 5:
+                rows.append(feat)
+                tags.append("API_ENDPOINT_FUZZING_BURST")
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    feature_names = [f["name"] for f in schema["features"]]
+    df_zd = pd.DataFrame(rows)
+    return df_zd[feature_names].to_numpy(dtype=np.float64), tags
+
+
 def _calibrate_iforest_scores(iforest: IsolationForest, x_normal_train: np.ndarray) -> tuple[float, float]:
     """Lưu phân vị 2% và 95% của decision_function trên tập NORMAL để quy đổi điểm anomaly về [0, 100]."""
     raw = iforest.decision_function(x_normal_train)
@@ -212,6 +269,28 @@ def train_and_evaluate(
     if_test_anomaly = iforest_to_anomaly_score(iforest.decision_function(x_test), if_low_q, if_high_q)
     iforest_roc_auc = float(roc_auc_score(y_test_binary, if_test_anomaly))
 
+    # Đánh giá Zero-Day (2 kịch bản tấn công mới chưa từng có trong tập train!)
+    x_zd, zd_tags = _generate_zeroday_eval_samples(seed=seed + 100)
+    x_test_normal = x_test[y_test == "NORMAL"]
+    if_normal_scores = iforest_to_anomaly_score(iforest.decision_function(x_test_normal), if_low_q, if_high_q)
+    if_zd_scores = iforest_to_anomaly_score(iforest.decision_function(x_zd), if_low_q, if_high_q)
+    zd_y = np.concatenate([np.zeros(len(if_normal_scores), dtype=int), np.ones(len(if_zd_scores), dtype=int)])
+    zd_scores_all = np.concatenate([if_normal_scores, if_zd_scores])
+    zd_roc_auc = float(roc_auc_score(zd_y, zd_scores_all))
+    zd_threshold = 78.0
+    zd_detection_rate = float(np.mean(if_zd_scores >= zd_threshold))
+    zd_false_positive_rate = float(np.mean(if_normal_scores >= zd_threshold))
+    zd_by_scenario: dict[str, dict[str, float | int]] = {}
+    zd_tags_arr = np.asarray(zd_tags)
+    for sc in ("COMPROMISED_ADMIN_SCRAPE", "API_ENDPOINT_FUZZING_BURST"):
+        mask = zd_tags_arr == sc
+        sc_scores = if_zd_scores[mask]
+        zd_by_scenario[sc] = {
+            "samples": int(np.sum(mask)),
+            "avg_anomaly_score": round(float(np.mean(sc_scores)), 2),
+            "detection_rate_at_78": round(float(np.mean(sc_scores >= zd_threshold)), 4),
+        }
+
     # 2. Huấn luyện mô hình chính Supervised: Random Forest
     rf_model = RandomForestClassifier(
         n_estimators=160,
@@ -312,12 +391,23 @@ def train_and_evaluate(
         },
         "primary_model": comparison[0],
         "isolation_forest_binary_roc_auc": round(iforest_roc_auc, 4),
+        "zero_day_evaluation": {
+            "threshold": zd_threshold,
+            "roc_auc": round(zd_roc_auc, 4),
+            "detection_rate": round(zd_detection_rate, 4),
+            "normal_false_positive_rate": round(zd_false_positive_rate, 4),
+            "by_scenario": zd_by_scenario,
+        },
         "model_comparison": comparison,
         "per_class_metrics": per_class_metrics,
         "classes": classes,
         "confusion_matrix": cm.tolist(),
         "feature_importances": feat_importances,
     }
+
+    # Tối ưu tốc độ inference đơn lẻ (1 request/lần) bằng cách đặt n_jobs=1 trước khi đóng gói
+    rf_model.n_jobs = 1
+    iforest.n_jobs = 1
 
     # Lưu gói model Ensemble (.joblib)
     model_out.parent.mkdir(parents=True, exist_ok=True)
@@ -366,6 +456,11 @@ def main() -> None:
         f"Weighted-F1={pm['weighted_f1']:.4f} | ROC-AUC={pm['roc_auc_ovr_macro']:.4f}"
     )
     print(f"Isolation Forest (Unsupervised Normal-vs-Attack ROC-AUC): {metrics['isolation_forest_binary_roc_auc']:.4f}")
+    zd = metrics["zero_day_evaluation"]
+    print(
+        f"Zero-Day Unseen Attacks (Isolation Forest): ROC-AUC={zd['roc_auc']:.4f} | "
+        f"DetectionRate={zd['detection_rate'] * 100:.1f}% | Normal-FPR={zd['normal_false_positive_rate'] * 100:.2f}%"
+    )
     print("\nKết quả từng lớp:")
     for cls_name, vals in metrics["per_class_metrics"].items():
         print(

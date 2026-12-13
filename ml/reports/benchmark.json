@@ -1,0 +1,52 @@
+{
+  "benchmarked_at": "2026-12-13T18:14:36.075837+00:00",
+  "environment": {
+    "ehr_url": "http://127.0.0.1:8101",
+    "gateway_url": "http://127.0.0.1:8100",
+    "model_engine": "ml-ensemble-iforest-rf",
+    "ehr_db_backend": "mysql",
+    "soc_db_backend": "mysql"
+  },
+  "gateway_overhead_p50_ms": 22.88,
+  "direct_ehr": {
+    "requests": 80,
+    "min_ms": 2.66,
+    "mean_ms": 3.17,
+    "p50_ms": 3.01,
+    "p95_ms": 4.05,
+    "p99_ms": 4.81,
+    "max_ms": 5.02,
+    "throughput_rps": 315.3
+  },
+  "gateway_normal_allow": {
+    "requests": 80,
+    "min_ms": 23.35,
+    "mean_ms": 26.28,
+    "p50_ms": 25.89,
+    "p95_ms": 29.13,
+    "p99_ms": 32.64,
+    "max_ms": 40.65,
+    "throughput_rps": 38.1
+  },
+  "gateway_attack_block": {
+    "requests": 80,
+    "min_ms": 17.6,
+    "mean_ms": 20.77,
+    "p50_ms": 20.82,
+    "p95_ms": 23.1,
+    "p99_ms": 23.77,
+    "max_ms": 24.47,
+    "throughput_rps": 48.1
+  },
+  "pure_ml_inference": {
+    "model_engine": "ml-ensemble-iforest-rf",
+    "requests": 200,
+    "min_ms": 10.75,
+    "mean_ms": 12.81,
+    "p50_ms": 12.95,
+    "p95_ms": 14.26,
+    "p99_ms": 15.16,
+    "max_ms": 17.72,
+    "throughput_rps": 78.0
+  }
+}

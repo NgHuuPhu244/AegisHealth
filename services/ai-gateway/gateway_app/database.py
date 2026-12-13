@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -61,3 +61,14 @@ def make_soc_session_factory(database_url: str):
 
     session_local = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
     return engine, session_local
+
+
+def ensure_soc_schema_migrations(engine) -> None:
+    """Tự động bổ sung các cột mới cho bảng có sẵn (MySQL Laragon / SQLite) mà không cần xóa DB cũ."""
+    inspector = inspect(engine)
+    if not inspector.has_table("security_events"):
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("security_events")}
+    if "ml_details_json" not in existing_cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE security_events ADD COLUMN ml_details_json TEXT"))

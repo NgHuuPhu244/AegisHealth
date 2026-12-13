@@ -26,6 +26,7 @@ class GatewaySettings:
     cors_allow_origins: list[str]
     ml_model_path: str
     ml_metrics_path: str = ""
+    ml_reports_dir: str = ""
     soc_database_url: str | None = None
 
     @property
@@ -73,4 +74,5 @@ def get_gateway_settings() -> GatewaySettings:
         cors_allow_origins=origins,
         ml_model_path=os.getenv("ML_MODEL_PATH", str(PROJECT_ROOT / "ml" / "models" / "aegis_ensemble.joblib")),
         ml_metrics_path=os.getenv("ML_METRICS_PATH", str(PROJECT_ROOT / "ml" / "reports" / "metrics.json")),
+        ml_reports_dir=os.getenv("ML_REPORTS_DIR", str(PROJECT_ROOT / "ml" / "reports")),
     )

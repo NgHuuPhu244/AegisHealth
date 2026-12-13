@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from .config import GatewaySettings, get_gateway_settings
 from .context_client import EhrContextClient
-from .database import SocBase, ensure_mysql_database_exists, make_soc_session_factory
+from .database import SocBase, ensure_mysql_database_exists, ensure_soc_schema_migrations, make_soc_session_factory
 from .detector import HybridRiskEngine
 from .models import RevokedToken, SecurityEvent
 from .routers import soc
@@ -68,6 +68,7 @@ def create_gateway_app(
     async def lifespan(application: FastAPI):
         ensure_mysql_database_exists(cfg.database_url)
         SocBase.metadata.create_all(bind=engine)
+        ensure_soc_schema_migrations(engine)
         with session_local() as db:
             soc.get_or_create_policy(
                 db, cfg.default_security_mode, cfg.alert_threshold, cfg.block_threshold, cfg.auto_revoke_threshold
@@ -278,6 +279,7 @@ def create_gateway_app(
                 latency_ms=latency_ms,
                 reasons=detection.reasons,
                 features=features,
+                ml_details=detection.ml_details,
             )
             return JSONResponse(
                 status_code=403,
@@ -361,6 +363,7 @@ def create_gateway_app(
             latency_ms=latency_ms,
             reasons=detection.reasons,
             features=features,
+            ml_details=detection.ml_details,
         )
 
         resp_headers = {
@@ -402,6 +405,7 @@ async def _persist_and_broadcast(
     latency_ms: float,
     reasons: list[str],
     features: dict[str, Any],
+    ml_details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     with session_local() as db:
         ev = SecurityEvent(
@@ -421,6 +425,7 @@ async def _persist_and_broadcast(
             latency_ms=latency_ms,
             reasons_json=json.dumps(reasons, ensure_ascii=False),
             features_json=json.dumps(features, ensure_ascii=False),
+            ml_details_json=json.dumps(ml_details or {}, ensure_ascii=False),
         )
         db.add(ev)
         db.commit()

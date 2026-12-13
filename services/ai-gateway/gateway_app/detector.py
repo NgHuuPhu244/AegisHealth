@@ -55,6 +55,11 @@ class HybridRiskEngine:
 
                 bundle = joblib.load(self.ml_model_path)
                 if isinstance(bundle, dict) and "rf_model" in bundle and "iforest_model" in bundle:
+                    # Tối ưu suy luận 1-mẫu thời gian thực: tắt overhead threadpool joblib (n_jobs=1)
+                    if hasattr(bundle["rf_model"], "n_jobs"):
+                        bundle["rf_model"].n_jobs = 1
+                    if hasattr(bundle["iforest_model"], "n_jobs"):
+                        bundle["iforest_model"].n_jobs = 1
                     self._ml_bundle = bundle
                     self.model_engine = "ml-ensemble-iforest-rf"
                     return True
@@ -140,27 +145,34 @@ class HybridRiskEngine:
         ml_risk = round(min(99.0, max(4.0, rf_attack_prob * 80.0 + if_anomaly_score * 0.20)), 1)
         predicted_class = rf_pred_class
 
-        # Tầng bảo vệ ngữ cảnh lâm sàng: đảm bảo không bỏ sót tấn công chí mạng ngay request đầu tiên
-        # và cộng thêm độ nhạy cho hồ sơ RESTRICTED (Khoa Tâm thần)
+        # Tầng bảo vệ ngữ cảnh lâm sàng & phát hiện Zero-Day (Isolation Forest)
         final_risk = ml_risk
+        is_fast_seq_scrape = (
+            int(features.get("unique_resource_ids_60s", 0)) >= 6
+            and float(features.get("sequential_id_ratio_60s", 0.0)) >= 0.7
+            and float(features.get("avg_inter_request_ms_60s", 5000.0)) < 500.0
+        )
+        is_fuzz_or_burst = int(features.get("req_count_60s", 0)) >= 8 and (
+            float(features.get("error_4xx_ratio_60s", 0.0)) >= 0.45
+            or float(features.get("avg_inter_request_ms_60s", 5000.0)) < 350.0
+        )
+
         if baseline.predicted_class != "NORMAL" and baseline.risk_score >= 75.0:
             if predicted_class == "NORMAL":
                 predicted_class = baseline.predicted_class
             final_risk = round(min(99.0, max(ml_risk, 0.55 * ml_risk + 0.45 * baseline.risk_score)), 1)
+        elif (predicted_class == "NORMAL" or rf_top_conf < 0.65) and if_anomaly_score >= 78.0 and (
+            is_fast_seq_scrape or is_fuzz_or_burst
+        ):
+            # Out-of-distribution Zero-Day escalation: RF chưa chắc chắn nhãn (hoặc đoán NORMAL)
+            # nhưng Isolation Forest phát hiện lệch chuẩn mạnh kèm mẫu cào tuần tự / fuzzing tốc độ script
+            predicted_class = "ANOMALY_ZERO_DAY"
+            final_risk = round(min(96.0, max(78.0, if_anomaly_score)), 1)
         elif predicted_class != "NORMAL":
-            # Khi ML chắc chắn phát hiện tấn công (> 75% confidence), đảm bảo risk phản ánh đúng mức độ nghiêm trọng
             if rf_attack_prob >= 0.75:
                 final_risk = round(min(99.0, max(ml_risk, rf_attack_prob * 96.0)), 1)
             if resource_ctx and resource_ctx.get("sensitivity_level") == "RESTRICTED":
                 final_risk = round(min(99.0, final_risk + 6.0), 1)
-        else:
-            # Zero-day anomaly escalation từ Isolation Forest khi hành vi quá khác biệt so với NORMAL
-            if if_anomaly_score >= 88.0 and (
-                int(features.get("req_count_60s", 0)) >= 8
-                or float(features.get("error_4xx_ratio_60s", 0.0)) >= 0.5
-            ):
-                predicted_class = "ANOMALY_ZERO_DAY"
-                final_risk = round(min(95.0, max(ml_risk, if_anomaly_score * 0.85)), 1)
 
         # 4. Explainable AI: tính đóng góp cục bộ |z-score| * feature_importance
         z_scores = (vec[0] - normal_mean) / normal_std
