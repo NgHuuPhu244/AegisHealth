@@ -39,6 +39,12 @@ OWASP_CATALOG: dict[str, dict[str, str]] = {
         "severity": "CRITICAL",
         "remediation": "Thu hồi ngay JWT bị nghi lộ, cô lập IP nguồn qua `/gateway/blocked-ips`, rà soát lịch sử truy cập của tài khoản đặc quyền (đặc biệt tài khoản ADMIN) và xoay vòng khóa ký JWT.",
     },
+    "JWT_TAMPERING": {
+        "owasp_id": "API2:2023",
+        "title": "Broken Authentication — Giả mạo chữ ký JWT hoặc tấn công alg:none",
+        "severity": "CRITICAL",
+        "remediation": "Cố định danh sách thuật toán ký hợp lệ (`algorithms=['HS256']`), không bao giờ chấp nhận `alg: none`, kiểm tra chặt chữ ký trước khi đọc claims và tự động cô lập IP tái phạm.",
+    },
 }
 
 

@@ -95,7 +95,8 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
 | `GET` / `POST` / `DELETE` | `/gateway/blocked-ips` | Xem, cô lập hoặc gỡ chặn theo địa chỉ IP nguồn (`client_ip`) |
 | `POST` | `/gateway/incidents/report` | Tổng hợp báo cáo sự cố an ninh API chuẩn OWASP (JSON + Markdown, hỗ trợ tùy chọn `use_llm: true` với `GEMINI_API_KEY`) |
 | `GET` | `/gateway/ml-metrics` | Báo cáo thực nghiệm ML (`primary_model`, `model_comparison`, `per_class_metrics`, `zero_day_evaluation`, `confusion_matrix`, `feature_importances`, `available_charts`) |
-| `GET` | `/gateway/ml-charts/{chart_name}` | Ảnh PNG biểu đồ thực nghiệm (`confusion_matrix.png`, `roc_curves.png`, `feature_importance.png`, `model_comparison.png`, `latency_benchmark.png`) |
+| `GET` | `/gateway/ml-charts/{chart_name}` | Ảnh PNG biểu đồ thực nghiệm (`confusion_matrix.png`, `roc_curves.png`, `feature_importance.png`, `model_comparison.png`, `ablation_study.png`, `latency_benchmark.png`) |
+| `GET` | `/gateway/ablation` | Kết quả Ablation Study 5-Fold GroupKFold (10 Static vs 8 Window vs 18 Hybrid features) |
 | `GET` | `/gateway/benchmark` | Kết quả đo hiệu năng P50/P95/P99 & throughput (`benchmark.json`) |
 | `POST` | `/gateway/reload-model` | Nạp lại gói model `aegis_ensemble.joblib` vào RAM không cần khởi động lại Gateway |
 | `GET` / `PATCH` | `/gateway/lab-config` | Proxy sang EHR `/internal/lab-config` để bật/tắt cấu hình lỗ hổng ngay trên SOC |
@@ -144,4 +145,6 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
 }
 ```
 
-Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `REVOKED_SESSION`, `BLOCKED_IP`.
+Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `REVOKED_SESSION`, `BLOCKED_IP`.
+
+> **Bảo vệ Control Plane SOC (`/gateway/*`):** Khi đặt `SOC_AUTH_REQUIRED=true` trong `.env`, các endpoint thay đổi cấu hình (`PATCH /gateway/policy`, `DELETE /gateway/events`, `POST/DELETE /gateway/revoked-tokens`, `POST/DELETE /gateway/blocked-ips`, `PATCH /gateway/lab-config`, `PATCH /gateway/events/{id}/feedback`, `POST /gateway/reload-model`) yêu cầu `Authorization: Bearer <ADMIN_JWT>` hoặc header `X-SOC-Admin-Key`.

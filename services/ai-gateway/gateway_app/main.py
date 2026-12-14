@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -18,7 +19,7 @@ from .database import SocBase, ensure_mysql_database_exists, ensure_soc_schema_m
 from .detector import HybridRiskEngine
 from .models import BlockedIP, RevokedToken, SecurityEvent
 from .routers import soc
-from .window_tracker import SlidingWindowTracker, parse_resource_target
+from .window_tracker import SlidingWindowTracker, canonicalize_api_path, parse_resource_target
 from .ws_manager import TelemetryWsManager
 
 HOP_BY_HOP_HEADERS = {
@@ -35,23 +36,66 @@ HOP_BY_HOP_HEADERS = {
 }
 
 
-def _extract_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+@dataclass
+class JwtInspectionResult:
+    status: str  # NONE | VALID | EXPIRED | TAMPERED
+    claims: dict[str, Any] | None = None
+    unverified_claims: dict[str, Any] | None = None
+    header_alg: str | None = None
+    error_detail: str | None = None
 
 
-def _decode_jwt_soft(authorization: str | None, secret: str, algorithm: str) -> dict[str, Any] | None:
+def _extract_client_ip(request: Request, trusted_proxy_ips: tuple[str, ...]) -> str:
+    """Chỉ tin header X-Forwarded-For khi kết nối trực tiếp đến từ proxy trong danh sách tin cậy (chống IP spoofing)."""
+    peer_ip = request.client.host if (request.client and request.client.host) else "unknown"
+    if peer_ip in trusted_proxy_ips:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            first_ip = forwarded.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+    return peer_ip
+
+
+def _inspect_jwt(authorization: str | None, secret: str, algorithm: str) -> JwtInspectionResult:
     if not authorization or not authorization.lower().startswith("bearer "):
-        return None
+        return JwtInspectionResult(status="NONE")
     token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        return JwtInspectionResult(status="NONE")
+
+    header_alg: str | None = None
+    unverified_claims: dict[str, Any] | None = None
     try:
-        return jwt.decode(token, secret, algorithms=[algorithm])
-    except jwt.InvalidTokenError:
-        return None
+        hdr = jwt.get_unverified_header(token)
+        if isinstance(hdr, dict):
+            header_alg = str(hdr.get("alg")) if hdr.get("alg") is not None else None
+    except Exception:
+        header_alg = None
+    try:
+        unverified = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
+        if isinstance(unverified, dict):
+            unverified_claims = unverified
+    except Exception:
+        unverified_claims = None
+
+    try:
+        verified = jwt.decode(token, secret, algorithms=[algorithm])
+        return JwtInspectionResult(status="VALID", claims=verified, header_alg=header_alg)
+    except jwt.ExpiredSignatureError:
+        return JwtInspectionResult(
+            status="EXPIRED",
+            unverified_claims=unverified_claims,
+            header_alg=header_alg,
+            error_detail="JWT đã hết hạn sử dụng",
+        )
+    except jwt.InvalidTokenError as exc:
+        return JwtInspectionResult(
+            status="TAMPERED",
+            unverified_claims=unverified_claims,
+            header_alg=header_alg,
+            error_detail=str(exc),
+        )
 
 
 def create_gateway_app(
@@ -128,20 +172,22 @@ def create_gateway_app(
     )
     async def proxy_ehr_api(proxy_path: str, request: Request):
         t0 = time.perf_counter()
-        full_path = f"/api/v1/{proxy_path}"
-        client_ip = _extract_client_ip(request)
+        raw_full_path = f"/api/v1/{proxy_path}"
+        full_path = canonicalize_api_path(raw_full_path)
+        client_ip = _extract_client_ip(request, cfg.trusted_proxy_ips)
         raw_body = await request.body()
 
-        body_json: dict[str, Any] | None = None
+        body_json: dict[str, Any] | list[Any] | None = None
         if raw_body and "application/json" in request.headers.get("content-type", "").lower():
             try:
                 parsed = json.loads(raw_body.decode("utf-8"))
-                if isinstance(parsed, dict):
+                if isinstance(parsed, (dict, list)):
                     body_json = parsed
             except Exception:
                 body_json = None
 
-        claims = _decode_jwt_soft(request.headers.get("authorization"), cfg.jwt_secret, cfg.jwt_algorithm)
+        jwt_info = _inspect_jwt(request.headers.get("authorization"), cfg.jwt_secret, cfg.jwt_algorithm)
+        claims = jwt_info.claims
         user_id = int(claims["sub"]) if claims and str(claims.get("sub", "")).isdigit() else None
         user_email = claims.get("email") if claims else None
         user_role = str(claims.get("role", "ANON")) if claims else "ANON"
@@ -200,6 +246,53 @@ def create_gateway_app(
                     "X-Aegis-Class": "BLOCKED_IP",
                 },
             )
+
+        # 0.5. Phát hiện giả mạo chữ ký JWT / tấn công alg:none (OWASP API2:2023)
+        if jwt_info.status == "TAMPERED":
+            claimed_role = (jwt_info.unverified_claims or {}).get("role", "UNKNOWN")
+            claimed_email = (jwt_info.unverified_claims or {}).get("email")
+            tamper_reasons = [
+                f"Phát hiện JWT bị giả mạo chữ ký hoặc sai thuật toán (alg={jwt_info.header_alg or 'invalid'})",
+                f"Payload chưa xác thực cố khai báo vai trò={claimed_role}, email={claimed_email or 'N/A'}",
+            ]
+            if security_mode == "ENFORCE":
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                event_payload = await _persist_and_broadcast(
+                    session_local=session_local,
+                    ws_manager=ws_manager,
+                    client_ip=client_ip,
+                    method=request.method,
+                    path=full_path,
+                    status_code=401,
+                    user_id=None,
+                    user_email=str(claimed_email) if claimed_email else None,
+                    user_role=f"FORGED:{claimed_role}",
+                    jti=None,
+                    risk_score=95.0,
+                    predicted_class="JWT_TAMPERING",
+                    decision="BLOCK",
+                    security_mode=security_mode,
+                    model_engine=detector.model_engine,
+                    latency_ms=latency_ms,
+                    reasons=tamper_reasons,
+                    features={},
+                )
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "detail": "JWT không hợp lệ hoặc bị giả mạo chữ ký — bị chặn bởi Aegis AI Security Gateway.",
+                        "decision": "BLOCK",
+                        "predicted_class": "JWT_TAMPERING",
+                        "risk_score": 95.0,
+                        "reasons": tamper_reasons,
+                        "event_id": event_payload["id"],
+                    },
+                    headers={
+                        "X-Aegis-Decision": "BLOCK",
+                        "X-Aegis-Risk-Score": "95.0",
+                        "X-Aegis-Class": "JWT_TAMPERING",
+                    },
+                )
 
         if revoked_row is not None:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -272,6 +365,15 @@ def create_gateway_app(
             path=full_path,
             resource_ctx=resource_ctx,
         )
+        # Ở MONITOR mode, vẫn ghi nhận chính xác cảnh báo JWT_TAMPERING cho SOC
+        if jwt_info.status == "TAMPERED":
+            claimed_role = (jwt_info.unverified_claims or {}).get("role", "UNKNOWN")
+            detection.risk_score = 95.0
+            detection.predicted_class = "JWT_TAMPERING"
+            detection.reasons = [
+                f"Phát hiện JWT bị giả mạo chữ ký hoặc alg={jwt_info.header_alg or 'invalid'} (MONITOR mode)",
+                f"Payload chưa xác thực cố khai báo vai trò={claimed_role}",
+            ]
 
         # 5. Ra quyết định theo chế độ MONITOR vs ENFORCE
         decision = "ALLOW"

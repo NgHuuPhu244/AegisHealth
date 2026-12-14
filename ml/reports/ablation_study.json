@@ -1,0 +1,102 @@
+{
+  "generated_at": "2026-12-14T06:43:38.750335+00:00",
+  "cv_strategy": "5-Fold GroupKFold(session_id)",
+  "total_samples": 23343,
+  "total_sessions": 2760,
+  "insider_f1_gain_over_static": 0.1604,
+  "variants": [
+    {
+      "variant": "static_only",
+      "short_label": "Chỉ ngữ cảnh tĩnh\n(10 đặc trưng)",
+      "feature_count": 10,
+      "features": [
+        "role_code",
+        "http_method_write",
+        "is_sensitive_endpoint",
+        "is_admin_or_privileged_endpoint",
+        "role_endpoint_mismatch",
+        "owner_mismatch",
+        "unassigned_patient_access",
+        "cross_department_access",
+        "off_shift_access",
+        "suspicious_body_field_count"
+      ],
+      "accuracy_mean": 0.9508,
+      "accuracy_std": 0.0024,
+      "macro_f1_mean": 0.9572,
+      "macro_f1_std": 0.0019,
+      "normal_recall_mean": 0.9231,
+      "per_class_f1": {
+        "NORMAL": 0.9539,
+        "BOLA_IDOR": 1.0,
+        "BFLA": 0.9988,
+        "BOPLA_MASS_ASSIGNMENT": 0.996,
+        "INSIDER_ABUSE": 0.8375
+      }
+    },
+    {
+      "variant": "window_only",
+      "short_label": "Chỉ cửa sổ trượt 60s\n(8 đặc trưng)",
+      "feature_count": 8,
+      "features": [
+        "req_count_60s",
+        "unique_resource_ids_60s",
+        "sequential_id_ratio_60s",
+        "owner_mismatch_ratio_60s",
+        "cross_dept_ratio_60s",
+        "unassigned_ratio_60s",
+        "error_4xx_ratio_60s",
+        "avg_inter_request_ms_60s"
+      ],
+      "accuracy_mean": 0.9148,
+      "accuracy_std": 0.0013,
+      "macro_f1_mean": 0.9186,
+      "macro_f1_std": 0.0009,
+      "normal_recall_mean": 0.8521,
+      "per_class_f1": {
+        "NORMAL": 0.9171,
+        "BOLA_IDOR": 1.0,
+        "BFLA": 0.9692,
+        "BOPLA_MASS_ASSIGNMENT": 0.7492,
+        "INSIDER_ABUSE": 0.9573
+      }
+    },
+    {
+      "variant": "full_hybrid_18",
+      "short_label": "Đầy đủ Hybrid\n(18 đặc trưng)",
+      "feature_count": 18,
+      "features": [
+        "role_code",
+        "http_method_write",
+        "is_sensitive_endpoint",
+        "is_admin_or_privileged_endpoint",
+        "role_endpoint_mismatch",
+        "owner_mismatch",
+        "unassigned_patient_access",
+        "cross_department_access",
+        "off_shift_access",
+        "suspicious_body_field_count",
+        "req_count_60s",
+        "unique_resource_ids_60s",
+        "sequential_id_ratio_60s",
+        "owner_mismatch_ratio_60s",
+        "cross_dept_ratio_60s",
+        "unassigned_ratio_60s",
+        "error_4xx_ratio_60s",
+        "avg_inter_request_ms_60s"
+      ],
+      "accuracy_mean": 0.9991,
+      "accuracy_std": 0.0002,
+      "macro_f1_mean": 0.9991,
+      "macro_f1_std": 0.0002,
+      "normal_recall_mean": 0.9986,
+      "per_class_f1": {
+        "NORMAL": 0.9992,
+        "BOLA_IDOR": 1.0,
+        "BFLA": 0.9988,
+        "BOPLA_MASS_ASSIGNMENT": 0.9998,
+        "INSIDER_ABUSE": 0.9979
+      }
+    }
+  ]
+}

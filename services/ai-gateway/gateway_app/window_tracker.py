@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import posixpath
 import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote
 
 ROLE_CODES = {
     "ANON": 0,
@@ -32,9 +34,37 @@ RESOURCE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+def canonicalize_api_path(path: str) -> str:
+    """Chuẩn hóa đường dẫn API (bỏ //, /./, dấu / cuối và giải mã percent-encoding) chống lách BOLA/BFLA."""
+    decoded = unquote(path or "/")
+    if not decoded.startswith("/"):
+        decoded = "/" + decoded
+    normalized = posixpath.normpath(decoded)
+    if normalized != "/" and normalized.endswith("/"):
+        normalized = normalized.rstrip("/")
+    return normalized
+
+
+def _count_suspicious_body_fields(payload: Any, forbidden_fields: set[str], max_depth: int = 6) -> int:
+    """Quét đệ quy các trường nhạy cảm (BOPLA / Mass Assignment) trong cả JSON phẳng lẫn JSON lồng nhau."""
+    if max_depth <= 0 or payload is None:
+        return 0
+    if isinstance(payload, dict):
+        count = 0
+        for key, value in payload.items():
+            if isinstance(key, str) and key in forbidden_fields:
+                count += 1
+            count += _count_suspicious_body_fields(value, forbidden_fields, max_depth - 1)
+        return count
+    if isinstance(payload, list):
+        return sum(_count_suspicious_body_fields(item, forbidden_fields, max_depth - 1) for item in payload[:50])
+    return 0
+
+
 def parse_resource_target(path: str) -> tuple[str | None, int | None]:
+    canonical = canonicalize_api_path(path)
     for rtype, pattern in RESOURCE_PATTERNS:
-        m = pattern.match(path)
+        m = pattern.match(canonical)
         if m:
             return rtype, int(m.group(1))
     return None, None
@@ -82,6 +112,7 @@ class SlidingWindowTracker:
     ) -> tuple[dict[str, float | int], WindowSample]:
         now = time.monotonic()
         bucket = self._prune(actor_key, now)
+        path = canonicalize_api_path(path)
 
         method_upper = method.upper()
         http_method_write = 1 if method_upper in {"POST", "PUT", "PATCH", "DELETE"} else 0
@@ -137,15 +168,15 @@ class SlidingWindowTracker:
             if not (start_h <= hour < end_h):
                 off_shift_access = 1
 
-        # Phát hiện tín hiệu BOPLA / Mass Assignment
+        # Phát hiện tín hiệu BOPLA / Mass Assignment (quét đệ quy cả JSON lồng nhau)
         suspicious_body_field_count = 0
-        if isinstance(body_json, dict) and http_method_write:
+        if body_json is not None and http_method_write:
             forbidden_fields = (
                 SENSITIVE_BODY_FIELDS | PATCH_ONLY_SENSITIVE_FIELDS
                 if method_upper in {"PATCH", "PUT"}
                 else SENSITIVE_BODY_FIELDS
             )
-            suspicious_body_field_count = sum(1 for k in body_json.keys() if k in forbidden_fields)
+            suspicious_body_field_count = _count_suspicious_body_fields(body_json, forbidden_fields)
 
         current_sample = WindowSample(
             ts=now,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import json
 from collections import Counter
@@ -8,7 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+import jwt
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import delete, desc, func, or_, select
@@ -33,6 +35,7 @@ ALLOWED_ML_CHARTS = {
     "feature_importance.png",
     "model_comparison.png",
     "latency_benchmark.png",
+    "ablation_study.png",
 }
 
 CSV_FEATURE_COLUMNS = [
@@ -64,6 +67,43 @@ def get_soc_db(request: Request):
         yield db
     finally:
         db.close()
+
+
+def require_soc_admin_if_enabled(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_soc_admin_key: str | None = Header(default=None, alias="X-SOC-Admin-Key"),
+    db: Session = Depends(get_soc_db),
+) -> None:
+    """Bảo vệ Control Plane (/gateway/*) khi bật SOC_AUTH_REQUIRED=true (yêu cầu ADMIN JWT hoặc X-SOC-Admin-Key)."""
+    cfg = request.app.state.settings
+    if not cfg.soc_auth_required:
+        return
+
+    if x_soc_admin_key and cfg.soc_admin_api_key and hmac.compare_digest(x_soc_admin_key, cfg.soc_admin_api_key):
+        return
+
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="SOC Control API yêu cầu Bearer JWT của ADMIN hoặc header X-SOC-Admin-Key.",
+        )
+
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        claims = jwt.decode(token, cfg.jwt_secret, algorithms=[cfg.jwt_algorithm])
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT quản trị SOC không hợp lệ.") from exc
+
+    jti = claims.get("jti")
+    if jti and db.scalar(select(RevokedToken).where(RevokedToken.jti == jti)) is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT quản trị đã bị thu hồi.")
+
+    if str(claims.get("role", "")).upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ tài khoản vai trò ADMIN mới được thay đổi cấu hình phòng thủ SOC.",
+        )
 
 
 def serialize_event(ev: SecurityEvent) -> dict[str, Any]:
@@ -165,6 +205,7 @@ async def gateway_health(request: Request, db: Session = Depends(get_soc_db)):
         "ehr_reachable": ehr_ok,
         "ehr_info": ehr_payload,
         "security_mode": policy.mode,
+        "soc_auth_required": cfg.soc_auth_required,
         "model_engine": request.app.state.detector.model_engine,
         "ws_clients": ws_manager.active_connections,
     }
@@ -184,7 +225,7 @@ def get_policy(request: Request, db: Session = Depends(get_soc_db)):
     }
 
 
-@router.patch("/policy")
+@router.patch("/policy", dependencies=[Depends(require_soc_admin_if_enabled)])
 def update_policy(payload: PolicyPatch, request: Request, db: Session = Depends(get_soc_db)):
     cfg = request.app.state.settings
     p = get_or_create_policy(
@@ -306,7 +347,7 @@ def export_events_csv(
     )
 
 
-@router.delete("/events")
+@router.delete("/events", dependencies=[Depends(require_soc_admin_if_enabled)])
 def clear_events(request: Request, db: Session = Depends(get_soc_db)):
     db.execute(delete(SecurityEvent))
     db.commit()
@@ -408,7 +449,7 @@ def list_revoked_tokens(db: Session = Depends(get_soc_db)):
     ]
 
 
-@router.post("/revoked-tokens", status_code=status.HTTP_201_CREATED)
+@router.post("/revoked-tokens", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_soc_admin_if_enabled)])
 def revoke_token_manual(payload: RevokeTokenCreate, db: Session = Depends(get_soc_db)):
     existing = db.scalar(select(RevokedToken).where(RevokedToken.jti == payload.jti))
     if existing is not None:
@@ -425,7 +466,7 @@ def revoke_token_manual(payload: RevokeTokenCreate, db: Session = Depends(get_so
     return {"jti": item.jti, "revoked": True}
 
 
-@router.delete("/revoked-tokens/{jti}")
+@router.delete("/revoked-tokens/{jti}", dependencies=[Depends(require_soc_admin_if_enabled)])
 def unrevoke_token(jti: str, db: Session = Depends(get_soc_db)):
     existing = db.scalar(select(RevokedToken).where(RevokedToken.jti == jti))
     if existing is None:
@@ -443,7 +484,7 @@ async def proxy_get_lab_config(request: Request):
     return cfg
 
 
-@router.patch("/lab-config")
+@router.patch("/lab-config", dependencies=[Depends(require_soc_admin_if_enabled)])
 async def proxy_patch_lab_config(payload: LabConfigPatch, request: Request):
     data = payload.model_dump(exclude_none=True)
     updated = await request.app.state.context_client.patch_lab_config(data)
@@ -502,7 +543,21 @@ def get_gateway_benchmark(request: Request):
     return {"available": True, **json.loads(bench_path.read_text(encoding="utf-8"))}
 
 
-@router.post("/reload-model")
+@router.get("/ablation")
+def get_ablation_study(request: Request):
+    """Trả về kết quả thực nghiệm Ablation Study (Static vs Sliding-Window vs Full 18 Features)."""
+    cfg = request.app.state.settings
+    reports_dir = Path(cfg.ml_reports_dir) if cfg.ml_reports_dir else Path(cfg.ml_metrics_path).parent
+    ablation_path = reports_dir / "ablation_study.json"
+    if not ablation_path.exists():
+        return {
+            "available": False,
+            "message": "Chưa có file ablation_study.json. Hãy chạy: python ml/ablation_study.py",
+        }
+    return {"available": True, **json.loads(ablation_path.read_text(encoding="utf-8"))}
+
+
+@router.post("/reload-model", dependencies=[Depends(require_soc_admin_if_enabled)])
 def reload_ml_model(request: Request):
     """Nạp lại model Ensemble `.joblib` mà không cần khởi động lại Gateway."""
     detector = request.app.state.detector
@@ -514,7 +569,7 @@ def reload_ml_model(request: Request):
     }
 
 
-@router.patch("/events/{event_id}/feedback")
+@router.patch("/events/{event_id}/feedback", dependencies=[Depends(require_soc_admin_if_enabled)])
 def label_event_feedback(event_id: int, payload: AnalystFeedbackPatch, db: Session = Depends(get_soc_db)):
     """Human-in-the-Loop: Chuyên viên SOC gắn nhãn xác thực (True Positive / False Positive) phục vụ retrain ML."""
     label = payload.analyst_label.strip().upper()
@@ -563,7 +618,7 @@ def list_blocked_ips(db: Session = Depends(get_soc_db)):
     ]
 
 
-@router.post("/blocked-ips", status_code=status.HTTP_201_CREATED)
+@router.post("/blocked-ips", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_soc_admin_if_enabled)])
 def block_client_ip(payload: BlockIpCreate, db: Session = Depends(get_soc_db)):
     ip = payload.client_ip.strip()
     if not ip:
@@ -577,7 +632,7 @@ def block_client_ip(payload: BlockIpCreate, db: Session = Depends(get_soc_db)):
     return {"client_ip": row.client_ip, "blocked": True}
 
 
-@router.delete("/blocked-ips/{client_ip}")
+@router.delete("/blocked-ips/{client_ip}", dependencies=[Depends(require_soc_admin_if_enabled)])
 def unblock_client_ip(client_ip: str, db: Session = Depends(get_soc_db)):
     row = db.scalar(select(BlockedIP).where(BlockedIP.client_ip == client_ip.strip()))
     if row is None:
