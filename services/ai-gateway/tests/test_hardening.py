@@ -33,6 +33,9 @@ def _make_client(
     trusted_proxy_ips: tuple[str, ...] = ("127.0.0.1", "::1", "testclient"),
     soc_auth_required: bool = False,
     soc_admin_api_key: str = "soc-admin-secret-2026",
+    login_max_failures_60s: int = 5,
+    alert_webhook_url: str = "",
+    webhook_transport: httpx.AsyncBaseTransport | None = None,
 ) -> TestClient:
     ehr_settings = EhrSettings(
         ehr_host="127.0.0.1",
@@ -66,8 +69,16 @@ def _make_client(
         trusted_proxy_ips=trusted_proxy_ips,
         soc_auth_required=soc_auth_required,
         soc_admin_api_key=soc_admin_api_key,
+        login_max_failures_60s=login_max_failures_60s,
+        login_lockout_seconds=60,
+        alert_webhook_url=alert_webhook_url,
+        alert_webhook_min_risk=90.0,
     )
-    gw_app = create_gateway_app(settings=gw_settings, ehr_transport=httpx.ASGITransport(app=ehr_app))
+    gw_app = create_gateway_app(
+        settings=gw_settings,
+        ehr_transport=httpx.ASGITransport(app=ehr_app),
+        webhook_transport=webhook_transport,
+    )
     return TestClient(gw_app)
 
 
@@ -215,3 +226,71 @@ def test_soc_control_plane_requires_admin_when_enabled():
             ).status_code
             == 401
         )
+
+
+def test_login_bruteforce_rate_limited_429_and_owasp_reported():
+    with _make_client(mode="ENFORCE", login_max_failures_60s=4) as client:
+        for attempt in range(4):
+            r = client.post(
+                "/api/v1/auth/login",
+                json={"email": "admin@aegishealth.vn", "password": f"wrong-{attempt}"},
+            )
+            assert r.status_code == 401
+
+        # Lần thứ 5 vượt ngưỡng -> AI Gateway chặn ngay HTTP 429 kèm Retry-After
+        blocked = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@aegishealth.vn", "password": "wrong-again"},
+        )
+        assert blocked.status_code == 429
+        assert blocked.headers["X-Aegis-Class"] == "BRUTE_FORCE_LOGIN"
+        assert blocked.headers["X-Aegis-Decision"] == "RATE_LIMITED"
+        assert int(blocked.headers["Retry-After"]) >= 1
+
+        # Báo cáo OWASP ghi nhận API2:2023 cho BRUTE_FORCE_LOGIN
+        rep = client.post("/gateway/incidents/report", json={"limit": 50}).json()
+        assert any(f["attack_class"] == "BRUTE_FORCE_LOGIN" and f["owasp_id"] == "API2:2023" for f in rep["owasp_findings"])
+
+        # Xóa log demo -> đồng thời reset khóa brute-force để đăng nhập bình thường lại
+        client.delete("/gateway/events")
+        ok = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@aegishealth.vn", "password": "Aegis@123"},
+        )
+        assert ok.status_code == 200
+
+
+def test_critical_alert_webhook_dispatched_async_without_blocking():
+    received_payloads: list[dict] = []
+
+    def mock_webhook_handler(request: httpx.Request) -> httpx.Response:
+        received_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(204)
+
+    transport = httpx.MockTransport(mock_webhook_handler)
+    with _make_client(
+        mode="ENFORCE",
+        alert_webhook_url="https://discord.com/api/webhooks/123456/demo-token",
+        webhook_transport=transport,
+    ) as client:
+        assert client.get("/gateway/health").json()["alert_webhook_enabled"] is True
+
+        # Gửi JWT giả mạo (risk=95.0 >= 90) -> kích hoạt gửi webhook bất đồng bộ định dạng Discord
+        alg_none = f"{_b64url({'alg': 'none', 'typ': 'JWT'})}.{_b64url({'sub': '1', 'role': 'ADMIN'})}."
+        res = client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {alg_none}"})
+        assert res.status_code == 401
+        assert len(received_payloads) >= 1
+        assert "AegisHealth SOC CRITICAL" in received_payloads[0]["content"]
+        assert "JWT_TAMPERING" in received_payloads[0]["content"]
+
+    # Ngay cả khi Webhook server bị lỗi 500, luồng xử lý request của AI Gateway vẫn không bị lỗi
+    failing_transport = httpx.MockTransport(lambda _req: httpx.Response(500))
+    with _make_client(
+        mode="ENFORCE",
+        alert_webhook_url="https://soc.internal/webhook",
+        webhook_transport=failing_transport,
+    ) as client:
+        alg_none = f"{_b64url({'alg': 'none', 'typ': 'JWT'})}.{_b64url({'sub': '1', 'role': 'ADMIN'})}."
+        res = client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {alg_none}"})
+        assert res.status_code == 401
+

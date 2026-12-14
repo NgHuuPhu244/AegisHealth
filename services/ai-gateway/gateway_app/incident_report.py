@@ -45,6 +45,12 @@ OWASP_CATALOG: dict[str, dict[str, str]] = {
         "severity": "CRITICAL",
         "remediation": "Cố định danh sách thuật toán ký hợp lệ (`algorithms=['HS256']`), không bao giờ chấp nhận `alg: none`, kiểm tra chặt chữ ký trước khi đọc claims và tự động cô lập IP tái phạm.",
     },
+    "BRUTE_FORCE_LOGIN": {
+        "owasp_id": "API2:2023",
+        "title": "Broken Authentication — Tấn công dò mật khẩu / Credential Stuffing tại /api/v1/auth/login",
+        "severity": "HIGH",
+        "remediation": "Áp dụng giới hạn tốc độ theo cặp (IP, Email) và theo IP (HTTP 429 + Retry-After), kết hợp khóa tạm thời, MFA cho tài khoản Bác sĩ/Quản trị và cảnh báo SOC tức thì.",
+    },
 }
 
 

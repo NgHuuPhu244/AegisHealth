@@ -206,6 +206,7 @@ async def gateway_health(request: Request, db: Session = Depends(get_soc_db)):
         "ehr_info": ehr_payload,
         "security_mode": policy.mode,
         "soc_auth_required": cfg.soc_auth_required,
+        "alert_webhook_enabled": request.app.state.alert_notifier.enabled,
         "model_engine": request.app.state.detector.model_engine,
         "ws_clients": ws_manager.active_connections,
     }
@@ -352,6 +353,7 @@ def clear_events(request: Request, db: Session = Depends(get_soc_db)):
     db.execute(delete(SecurityEvent))
     db.commit()
     request.app.state.window_tracker.reset()
+    request.app.state.auth_guard.reset()
     return {"cleared": True}
 
 
@@ -364,7 +366,7 @@ def get_stats(db: Session = Depends(get_soc_db)):
     blocked = (
         db.scalar(
             select(func.count(SecurityEvent.id)).where(
-                SecurityEvent.decision.in_(["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN", "IP_BLOCKED"])
+                SecurityEvent.decision.in_(["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN", "IP_BLOCKED", "RATE_LIMITED"])
             )
         )
         or 0

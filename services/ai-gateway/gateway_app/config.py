@@ -37,6 +37,10 @@ class GatewaySettings:
     trusted_proxy_ips: tuple[str, ...] = ("127.0.0.1", "::1", "testclient")
     soc_auth_required: bool = False
     soc_admin_api_key: str = ""
+    login_max_failures_60s: int = 5
+    login_lockout_seconds: int = 60
+    alert_webhook_url: str = ""
+    alert_webhook_min_risk: float = 90.0
 
     @property
     def database_url(self) -> str:
@@ -92,4 +96,8 @@ def get_gateway_settings() -> GatewaySettings:
         trusted_proxy_ips=trusted_proxies,
         soc_auth_required=_parse_bool(os.getenv("SOC_AUTH_REQUIRED"), default=False),
         soc_admin_api_key=soc_admin_key,
+        login_max_failures_60s=int(os.getenv("LOGIN_MAX_FAILURES_60S", "5")),
+        login_lockout_seconds=int(os.getenv("LOGIN_LOCKOUT_SECONDS", "60")),
+        alert_webhook_url=os.getenv("ALERT_WEBHOOK_URL", "").strip(),
+        alert_webhook_min_risk=float(os.getenv("ALERT_WEBHOOK_MIN_RISK", "90")),
     )

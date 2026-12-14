@@ -145,6 +145,8 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
 }
 ```
 
-Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `REVOKED_SESSION`, `BLOCKED_IP`.
+Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `BRUTE_FORCE_LOGIN`, `REVOKED_SESSION`, `BLOCKED_IP`.
+
+Các giá trị `decision` hợp lệ: `ALLOW`, `ALERT`, `BLOCK`, `BLOCK_AND_REVOKE`, `REVOKED_TOKEN`, `IP_BLOCKED`, `RATE_LIMITED` (`HTTP 429` + `Retry-After`).
 
 > **Bảo vệ Control Plane SOC (`/gateway/*`):** Khi đặt `SOC_AUTH_REQUIRED=true` trong `.env`, các endpoint thay đổi cấu hình (`PATCH /gateway/policy`, `DELETE /gateway/events`, `POST/DELETE /gateway/revoked-tokens`, `POST/DELETE /gateway/blocked-ips`, `PATCH /gateway/lab-config`, `PATCH /gateway/events/{id}/feedback`, `POST /gateway/reload-model`) yêu cầu `Authorization: Bearer <ADMIN_JWT>` hoặc header `X-SOC-Admin-Key`.

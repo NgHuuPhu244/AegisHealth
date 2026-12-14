@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
@@ -13,6 +14,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
+from .alert_notifier import AlertWebhookNotifier
+from .auth_guard import LoginBruteForceGuard
 from .config import GatewaySettings, get_gateway_settings
 from .context_client import EhrContextClient
 from .database import SocBase, ensure_mysql_database_exists, ensure_soc_schema_migrations, make_soc_session_factory
@@ -101,12 +104,24 @@ def _inspect_jwt(authorization: str | None, secret: str, algorithm: str) -> JwtI
 def create_gateway_app(
     settings: GatewaySettings | None = None,
     ehr_transport: httpx.AsyncBaseTransport | None = None,
+    webhook_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     cfg = settings or get_gateway_settings()
     engine, session_local = make_soc_session_factory(cfg.database_url)
     detector = HybridRiskEngine(ml_model_path=cfg.ml_model_path)
     window_tracker = SlidingWindowTracker(window_seconds=60.0)
+    auth_guard = LoginBruteForceGuard(
+        max_failures=cfg.login_max_failures_60s,
+        window_seconds=60.0,
+        lockout_seconds=cfg.login_lockout_seconds,
+    )
+    alert_notifier = AlertWebhookNotifier(
+        webhook_url=cfg.alert_webhook_url,
+        min_risk=cfg.alert_webhook_min_risk,
+        transport=webhook_transport,
+    )
     ws_manager = TelemetryWsManager()
+    bg_tasks: set[asyncio.Task[Any]] = set()
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -142,7 +157,10 @@ def create_gateway_app(
     application.state.soc_session_local = session_local
     application.state.detector = detector
     application.state.window_tracker = window_tracker
+    application.state.auth_guard = auth_guard
+    application.state.alert_notifier = alert_notifier
     application.state.ws_manager = ws_manager
+    application.state.bg_tasks = bg_tasks
 
     application.add_middleware(
         CORSMiddleware,
@@ -247,6 +265,61 @@ def create_gateway_app(
                 },
             )
 
+        # 0.25. Chống Brute-Force / Password Spraying tại POST /api/v1/auth/login (OWASP API2:2023)
+        is_login_post = full_path == "/api/v1/auth/login" and request.method.upper() == "POST"
+        target_login_email = (
+            str(body_json.get("email")).strip().lower()
+            if (is_login_post and isinstance(body_json, dict) and body_json.get("email"))
+            else None
+        )
+        if is_login_post:
+            is_locked, retry_after, fail_count = auth_guard.check_locked(client_ip, target_login_email)
+            if is_locked and security_mode == "ENFORCE":
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                bf_reasons = [
+                    f"Chặn Brute-Force đăng nhập: vượt ngưỡng {fail_count} lần thất bại/60s từ IP {client_ip}",
+                    f"Tài khoản đích: {target_login_email or 'unknown'} · Thử lại sau {retry_after}s",
+                ]
+                event_payload = await _persist_and_broadcast(
+                    session_local=session_local,
+                    ws_manager=ws_manager,
+                    alert_notifier=alert_notifier,
+                    bg_tasks=bg_tasks,
+                    client_ip=client_ip,
+                    method=request.method,
+                    path=full_path,
+                    status_code=429,
+                    user_id=None,
+                    user_email=target_login_email,
+                    user_role="ANON",
+                    jti=None,
+                    risk_score=92.0,
+                    predicted_class="BRUTE_FORCE_LOGIN",
+                    decision="RATE_LIMITED",
+                    security_mode=security_mode,
+                    model_engine=detector.model_engine,
+                    latency_ms=latency_ms,
+                    reasons=bf_reasons,
+                    features={},
+                )
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": f"Quá nhiều lần đăng nhập thất bại. Vui lòng thử lại sau {retry_after} giây.",
+                        "decision": "RATE_LIMITED",
+                        "predicted_class": "BRUTE_FORCE_LOGIN",
+                        "risk_score": 92.0,
+                        "retry_after_seconds": retry_after,
+                        "event_id": event_payload["id"],
+                    },
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "X-Aegis-Decision": "RATE_LIMITED",
+                        "X-Aegis-Risk-Score": "92.0",
+                        "X-Aegis-Class": "BRUTE_FORCE_LOGIN",
+                    },
+                )
+
         # 0.5. Phát hiện giả mạo chữ ký JWT / tấn công alg:none (OWASP API2:2023)
         if jwt_info.status == "TAMPERED":
             claimed_role = (jwt_info.unverified_claims or {}).get("role", "UNKNOWN")
@@ -260,6 +333,8 @@ def create_gateway_app(
                 event_payload = await _persist_and_broadcast(
                     session_local=session_local,
                     ws_manager=ws_manager,
+                    alert_notifier=alert_notifier,
+                    bg_tasks=bg_tasks,
                     client_ip=client_ip,
                     method=request.method,
                     path=full_path,
@@ -405,6 +480,8 @@ def create_gateway_app(
             event_payload = await _persist_and_broadcast(
                 session_local=session_local,
                 ws_manager=ws_manager,
+                alert_notifier=alert_notifier,
+                bg_tasks=bg_tasks,
                 client_ip=client_ip,
                 method=request.method,
                 path=full_path,
@@ -486,9 +563,28 @@ def create_gateway_app(
         window_sample.status_code = upstream.status_code
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+        # Cập nhật trạng thái Brute-Force Login dựa theo phản hồi thực tế của EHR Core
+        if is_login_post:
+            if user_email is None and target_login_email:
+                user_email = target_login_email
+            if upstream.status_code == 401:
+                fail_count, newly_locked = auth_guard.record_failure(client_ip, target_login_email)
+                if fail_count >= cfg.login_max_failures_60s or newly_locked:
+                    detection.predicted_class = "BRUTE_FORCE_LOGIN"
+                    detection.risk_score = 92.0
+                    decision = "ALERT"
+                    detection.reasons = [
+                        f"Phát hiện dò mật khẩu liên tiếp ({fail_count} lần thất bại/60s) vào {target_login_email or 'unknown'}",
+                        f"IP nguồn {client_ip} đã bị đưa vào trạng thái khóa tạm {cfg.login_lockout_seconds}s ở ENFORCE mode",
+                    ]
+            elif upstream.status_code == 200:
+                auth_guard.record_success(client_ip, target_login_email)
+
         await _persist_and_broadcast(
             session_local=session_local,
             ws_manager=ws_manager,
+            alert_notifier=alert_notifier,
+            bg_tasks=bg_tasks,
             client_ip=client_ip,
             method=request.method,
             path=full_path,
@@ -548,6 +644,8 @@ async def _persist_and_broadcast(
     reasons: list[str],
     features: dict[str, Any],
     ml_details: dict[str, Any] | None = None,
+    alert_notifier: AlertWebhookNotifier | None = None,
+    bg_tasks: set[asyncio.Task[Any]] | None = None,
 ) -> dict[str, Any]:
     with session_local() as db:
         ev = SecurityEvent(
@@ -575,6 +673,11 @@ async def _persist_and_broadcast(
         payload = soc.serialize_event(ev)
 
     await ws_manager.broadcast({"type": "security_event", "event": payload})
+    if alert_notifier is not None and alert_notifier.enabled:
+        task = asyncio.create_task(alert_notifier.notify_if_critical(payload))
+        if bg_tasks is not None:
+            bg_tasks.add(task)
+            task.add_done_callback(bg_tasks.discard)
     return payload
 
 
