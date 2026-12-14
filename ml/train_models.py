@@ -221,6 +221,71 @@ def _save_model_comparison_plot(comparison: list[dict[str, Any]], out_path: Path
     plt.close(fig)
 
 
+def _load_soc_feedback_rows(
+    feature_names: list[str],
+    valid_classes: list[str],
+    soc_database_url: str | None = None,
+    feedback_repeat: int = 3,
+) -> pd.DataFrame:
+    """Đọc các sự kiện thật đã được chuyên viên SOC gắn nhãn từ DB (MySQL Laragon / SQLite) để huấn luyện lại."""
+    import os
+    from dotenv import load_dotenv
+    from sqlalchemy import create_engine, inspect, text
+
+    project_root = ML_DIR.parent
+    load_dotenv(project_root / ".env", override=False)
+
+    db_url = soc_database_url or os.getenv("SOC_DATABASE_URL", "").strip()
+    if not db_url:
+        soc_path = Path(os.getenv("SOC_DB_PATH", "services/ai-gateway/security_soc.db"))
+        if not soc_path.is_absolute():
+            soc_path = (project_root / soc_path).resolve()
+        if not soc_path.exists():
+            return pd.DataFrame()
+        db_url = f"sqlite:///{soc_path.as_posix()}"
+
+    connect_args = {"charset": "utf8mb4"} if db_url.lower().startswith("mysql") else {}
+    engine = create_engine(db_url, connect_args=connect_args)
+    try:
+        insp = inspect(engine)
+        if not insp.has_table("security_events"):
+            return pd.DataFrame()
+        cols = {c["name"] for c in insp.get_columns("security_events")}
+        if "analyst_label" not in cols:
+            return pd.DataFrame()
+        with engine.connect() as conn:
+            res = conn.execute(
+                text(
+                    "SELECT id, client_ip, user_id, analyst_label, features_json "
+                    "FROM security_events WHERE analyst_label IS NOT NULL"
+                )
+            ).fetchall()
+    finally:
+        engine.dispose()
+
+    valid_set = set(valid_classes)
+    rows: list[dict[str, Any]] = []
+    for row_id, client_ip, user_id, analyst_label, features_json in res:
+        if analyst_label not in valid_set or not features_json:
+            continue
+        try:
+            feats = json.loads(features_json)
+        except Exception:
+            continue
+        if not isinstance(feats, dict) or not all(f in feats for f in feature_names):
+            continue
+        base_row = {
+            "session_id": f"SOC_FEEDBACK_{user_id or client_ip}_{row_id}",
+            "scenario": "soc_analyst_feedback",
+            "label": analyst_label,
+            **{f: feats[f] for f in feature_names},
+        }
+        for _ in range(max(1, feedback_repeat)):
+            rows.append(dict(base_row))
+
+    return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+
 def train_and_evaluate(
     *,
     dataset_path: Path = DEFAULT_DATASET_PATH,
@@ -229,6 +294,8 @@ def train_and_evaluate(
     seed: int = 42,
     scale: float = 1.0,
     regenerate_dataset: bool = False,
+    include_soc_db: bool = False,
+    soc_database_url: str | None = None,
 ) -> dict[str, Any]:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     feature_names: list[str] = [f["name"] for f in schema["features"]]
@@ -240,6 +307,13 @@ def train_and_evaluate(
         df.to_csv(dataset_path, index=False)
     else:
         df = pd.read_csv(dataset_path)
+
+    feedback_merged = 0
+    if include_soc_db:
+        fb_df = _load_soc_feedback_rows(feature_names, classes, soc_database_url=soc_database_url)
+        if not fb_df.empty:
+            feedback_merged = int(len(fb_df))
+            df = pd.concat([df, fb_df[df.columns]], ignore_index=True)
 
     x_all = df[feature_names].to_numpy(dtype=np.float64)
     y_all = df["label"].to_numpy()
@@ -387,6 +461,7 @@ def train_and_evaluate(
             "total_sessions": int(df["session_id"].nunique()),
             "train_sessions": int(pd.Series(groups[train_idx]).nunique()),
             "test_sessions": int(pd.Series(groups[test_idx]).nunique()),
+            "feedback_samples_merged": feedback_merged,
             "class_distribution": {k: int(v) for k, v in df["label"].value_counts().items()},
         },
         "primary_model": comparison[0],
@@ -445,9 +520,24 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--regenerate", action="store_true", help="Sinh lại dataset trước khi train")
+    parser.add_argument(
+        "--include-soc-db",
+        action="store_true",
+        help="Gộp thêm các mẫu thật đã được chuyên viên SOC gán nhãn trong DB (MySQL/SQLite)",
+    )
+    parser.add_argument(
+        "--reload-gateway",
+        default="",
+        help="URL Gateway để tự động gọi POST /gateway/reload-model sau khi huấn luyện xong (vd: http://127.0.0.1:8000)",
+    )
     args = parser.parse_args()
 
-    metrics = train_and_evaluate(seed=args.seed, scale=args.scale, regenerate_dataset=args.regenerate)
+    metrics = train_and_evaluate(
+        seed=args.seed,
+        scale=args.scale,
+        regenerate_dataset=args.regenerate,
+        include_soc_db=args.include_soc_db,
+    )
     pm = metrics["primary_model"]
     print("=== HUẤN LUYỆN AEGISHEALTH ML ENSEMBLE HOÀN TẤT ===")
     print(f"Dataset: {metrics['dataset']['total_samples']:,} mẫu | {metrics['dataset']['total_sessions']:,} phiên (Group Split)")
@@ -470,6 +560,15 @@ def main() -> None:
     print(f"\nĐã lưu model tại:   {DEFAULT_MODEL_OUT}")
     print(f"Đã lưu metrics tại: {DEFAULT_REPORTS_DIR / 'metrics.json'}")
     print(f"Đã lưu 4 biểu đồ PNG trong: {DEFAULT_REPORTS_DIR}")
+    if args.reload_gateway:
+        import httpx
+
+        url = f"{args.reload_gateway.rstrip('/')}/gateway/reload-model"
+        try:
+            r = httpx.post(url, timeout=5.0)
+            print(f"Hot-reload Gateway ({url}): HTTP {r.status_code} -> {r.text}")
+        except Exception as exc:
+            print(f"Không gọi được reload-model ({url}): {exc}")
 
 
 if __name__ == "__main__":

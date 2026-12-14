@@ -27,6 +27,9 @@ Thư mục này thuộc phạm vi phụ trách của **Phú (nhánh `phu` — AI
 
 # 3. Đo Benchmark hiệu năng P50/P95/P99 & throughput (khi EHR Core và AI Gateway đang chạy)
 .\.venv\Scripts\python.exe ml\benchmark_gateway.py --ehr-url http://127.0.0.1:8001 --gateway-url http://127.0.0.1:8000 --requests 80
+
+# 4. Human-in-the-Loop Retrain: gộp mẫu thật đã gắn nhãn trong SOC DB (MySQL/SQLite) và hot-reload Gateway
+.\.venv\Scripts\python.exe ml\train_models.py --seed 42 --include-soc-db --reload-gateway http://127.0.0.1:8000
 ```
 
 ### Đầu ra tự động

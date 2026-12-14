@@ -14,9 +14,18 @@ from pydantic import BaseModel
 from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.orm import Session
 
-from ..models import GatewayPolicy, RevokedToken, SecurityEvent
+from ..incident_report import build_incident_report
+from ..models import BlockedIP, GatewayPolicy, RevokedToken, SecurityEvent
 
 router = APIRouter(prefix="/gateway", tags=["soc-control"])
+
+VALID_ANALYST_LABELS = {
+    "NORMAL",
+    "BOLA_IDOR",
+    "BFLA",
+    "BOPLA_MASS_ASSIGNMENT",
+    "INSIDER_ABUSE",
+}
 
 ALLOWED_ML_CHARTS = {
     "confusion_matrix.png",
@@ -78,6 +87,8 @@ def serialize_event(ev: SecurityEvent) -> dict[str, Any]:
         "reasons": json.loads(ev.reasons_json or "[]"),
         "features": json.loads(ev.features_json or "{}"),
         "ml_details": json.loads(ev.ml_details_json or "{}"),
+        "analyst_label": ev.analyst_label,
+        "analyst_note": ev.analyst_note,
     }
 
 
@@ -117,6 +128,23 @@ class LabConfigPatch(BaseModel):
     vuln_bola_records: bool | None = None
     vuln_bfla_endpoints: bool | None = None
     vuln_bopla_mass_assignment: bool | None = None
+
+
+class AnalystFeedbackPatch(BaseModel):
+    analyst_label: str
+    analyst_note: str | None = None
+
+
+class BlockIpCreate(BaseModel):
+    client_ip: str
+    reason: str = "Cô lập địa chỉ IP tấn công bởi quản trị viên SOC"
+
+
+class IncidentReportRequest(BaseModel):
+    client_ip: str | None = None
+    user_email: str | None = None
+    limit: int = 200
+    use_llm: bool = False
 
 
 @router.get("/health")
@@ -295,12 +323,16 @@ def get_stats(db: Session = Depends(get_soc_db)):
     blocked = (
         db.scalar(
             select(func.count(SecurityEvent.id)).where(
-                SecurityEvent.decision.in_(["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN"])
+                SecurityEvent.decision.in_(["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN", "IP_BLOCKED"])
             )
         )
         or 0
     )
     revoked_count = db.scalar(select(func.count(RevokedToken.id))) or 0
+    blocked_ip_count = db.scalar(select(func.count(BlockedIP.id))) or 0
+    feedback_count = (
+        db.scalar(select(func.count(SecurityEvent.id)).where(SecurityEvent.analyst_label.is_not(None))) or 0
+    )
 
     by_class_rows = db.execute(
         select(SecurityEvent.predicted_class, func.count(SecurityEvent.id)).group_by(SecurityEvent.predicted_class)
@@ -313,6 +345,8 @@ def get_stats(db: Session = Depends(get_soc_db)):
         "total_alerts": alerts,
         "total_blocked": blocked,
         "revoked_tokens": revoked_count,
+        "blocked_ips": blocked_ip_count,
+        "analyst_feedback_count": feedback_count,
         "avg_latency_ms": round(float(avg_latency), 2),
         "by_class": by_class,
     }
@@ -478,3 +512,94 @@ def reload_ml_model(request: Request):
         "model_engine": detector.model_engine,
         "model_path": str(detector.ml_model_path) if detector.ml_model_path else None,
     }
+
+
+@router.patch("/events/{event_id}/feedback")
+def label_event_feedback(event_id: int, payload: AnalystFeedbackPatch, db: Session = Depends(get_soc_db)):
+    """Human-in-the-Loop: Chuyên viên SOC gắn nhãn xác thực (True Positive / False Positive) phục vụ retrain ML."""
+    label = payload.analyst_label.strip().upper()
+    if label not in VALID_ANALYST_LABELS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"analyst_label phải thuộc {sorted(VALID_ANALYST_LABELS)}",
+        )
+    ev = db.get(SecurityEvent, event_id)
+    if ev is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy sự kiện.")
+    ev.analyst_label = label
+    ev.analyst_note = payload.analyst_note.strip() if payload.analyst_note else None
+    db.commit()
+    db.refresh(ev)
+    return serialize_event(ev)
+
+
+@router.get("/feedback/summary")
+def get_feedback_summary(db: Session = Depends(get_soc_db)):
+    """Thống kê số mẫu đã được chuyên viên SOC xác nhận nhãn để đưa vào vòng huấn luyện lại ML."""
+    rows = db.scalars(select(SecurityEvent).where(SecurityEvent.analyst_label.is_not(None))).all()
+    by_label = Counter(r.analyst_label for r in rows if r.analyst_label)
+    false_positives = sum(1 for r in rows if r.predicted_class != "NORMAL" and r.analyst_label == "NORMAL")
+    confirmed_attacks = sum(1 for r in rows if r.analyst_label != "NORMAL")
+    return {
+        "total_labeled": len(rows),
+        "confirmed_attacks": confirmed_attacks,
+        "marked_false_positives": false_positives,
+        "by_label": dict(by_label),
+    }
+
+
+@router.get("/blocked-ips")
+def list_blocked_ips(db: Session = Depends(get_soc_db)):
+    rows = db.scalars(select(BlockedIP).order_by(desc(BlockedIP.id))).all()
+    return [
+        {
+            "id": r.id,
+            "client_ip": r.client_ip,
+            "reason": r.reason,
+            "blocked_by": r.blocked_by,
+            "blocked_at": r.blocked_at.isoformat() if r.blocked_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/blocked-ips", status_code=status.HTTP_201_CREATED)
+def block_client_ip(payload: BlockIpCreate, db: Session = Depends(get_soc_db)):
+    ip = payload.client_ip.strip()
+    if not ip:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="client_ip không được để trống.")
+    existing = db.scalar(select(BlockedIP).where(BlockedIP.client_ip == ip))
+    if existing is not None:
+        return {"client_ip": existing.client_ip, "already_blocked": True}
+    row = BlockedIP(client_ip=ip, reason=payload.reason.strip(), blocked_by="SOC_ADMIN")
+    db.add(row)
+    db.commit()
+    return {"client_ip": row.client_ip, "blocked": True}
+
+
+@router.delete("/blocked-ips/{client_ip}")
+def unblock_client_ip(client_ip: str, db: Session = Depends(get_soc_db)):
+    row = db.scalar(select(BlockedIP).where(BlockedIP.client_ip == client_ip.strip()))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IP không nằm trong danh sách bị chặn.")
+    db.delete(row)
+    db.commit()
+    return {"client_ip": client_ip, "unblocked": True}
+
+
+@router.post("/incidents/report")
+def generate_incident_report(payload: IncidentReportRequest, db: Session = Depends(get_soc_db)):
+    """Tổng hợp báo cáo sự cố an ninh API chuẩn OWASP từ nhật ký thật trong DB."""
+    limit = max(10, min(2000, int(payload.limit)))
+    stmt = select(SecurityEvent)
+    if payload.client_ip and payload.client_ip.strip():
+        stmt = stmt.where(SecurityEvent.client_ip == payload.client_ip.strip())
+    if payload.user_email and payload.user_email.strip():
+        stmt = stmt.where(SecurityEvent.user_email == payload.user_email.strip().lower())
+    events = list(db.scalars(stmt.order_by(desc(SecurityEvent.id)).limit(limit)).all())
+    return build_incident_report(
+        events,
+        client_ip=payload.client_ip,
+        user_email=payload.user_email,
+        use_llm=payload.use_llm,
+    )

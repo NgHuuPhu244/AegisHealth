@@ -195,6 +195,119 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
         assert "sequential_id_ratio_60s" in csv_text
         assert "BOLA_IDOR" in csv_text
 
+        # 6. Human-in-the-Loop Feedback: SOC gắn nhãn xác nhận & hiệu chỉnh False Positive
+        target_ev_id = bola_events[0]["id"]
+        fb_res = client.patch(
+            f"/gateway/events/{target_ev_id}/feedback",
+            json={"analyst_label": "BOLA_IDOR", "analyst_note": "Xác nhận tấn công IDOR từ kịch bản kiểm thử"},
+        )
+        assert fb_res.status_code == 200
+        assert fb_res.json()["analyst_label"] == "BOLA_IDOR"
+
+        fb_summary = client.get("/gateway/feedback/summary").json()
+        assert fb_summary["total_labeled"] == 1
+        assert fb_summary["confirmed_attacks"] == 1
+
+        # 7. Báo cáo sự cố chuẩn OWASP (offline 100%, không cần API key ngoài)
+        rep = client.post("/gateway/incidents/report", json={"limit": 100, "use_llm": False})
+        assert rep.status_code == 200
+        rep_body = rep.json()
+        assert rep_body["severity"] == "CRITICAL"
+        assert rep_body["llm_enhanced"] is False
+        assert any(f["owasp_id"] == "API1:2023" for f in rep_body["owasp_findings"])
+        assert "Báo cáo Sự cố An toàn API" in rep_body["markdown_report"]
+
+        # 8. Cô lập & gỡ chặn theo địa chỉ IP nguồn (chặn ngay cả khi dùng JWT bác sĩ hợp lệ mới)
+        blk = client.post(
+            "/gateway/blocked-ips",
+            json={"client_ip": "192.168.1.99", "reason": "Máy 3 tấn công liên tục qua mạng LAN"},
+        )
+        assert blk.status_code == 201
+        blocked_req = client.get(
+            "/api/v1/records/1",
+            headers={
+                "Authorization": f"Bearer {doc_token}",
+                "X-Forwarded-For": "192.168.1.99",
+                "X-Demo-Hour": "10",
+            },
+        )
+        assert blocked_req.status_code == 403
+        assert blocked_req.headers["X-Aegis-Decision"] == "IP_BLOCKED"
+
+        # Gỡ chặn IP -> bác sĩ truy cập lại bình thường
+        unblk = client.delete("/gateway/blocked-ips/192.168.1.99")
+        assert unblk.status_code == 200
+        restored_req = client.get(
+            "/api/v1/records/1",
+            headers={
+                "Authorization": f"Bearer {doc_token}",
+                "X-Forwarded-For": "192.168.1.99",
+                "X-Demo-Hour": "10",
+            },
+        )
+        assert restored_req.status_code == 200
+
+
+def test_feedback_retraining_merges_soc_db_rows(tmp_path: Path):
+    """Kiểm chứng vòng lặp Human-in-the-Loop: đọc mẫu thật đã gắn nhãn từ SOC DB gộp vào tập train ML."""
+    soc_db = tmp_path / "soc_feedback.db"
+    soc_url = f"sqlite:///{soc_db.as_posix()}"
+
+    ehr_settings = EhrSettings(
+        ehr_host="127.0.0.1",
+        ehr_port=8001,
+        ehr_db_path=":memory:",
+        jwt_secret=SHARED_SECRET,
+        jwt_algorithm="HS256",
+        jwt_expire_minutes=60,
+        internal_service_key=SHARED_INTERNAL_KEY,
+        cors_allow_origins=["*"],
+    )
+    ehr_app = create_ehr_app(ehr_settings)
+    EhrBase.metadata.create_all(bind=ehr_app.state.engine)
+    with ehr_app.state.session_local() as db:
+        seed_database(db)
+
+    gw_settings = GatewaySettings(
+        gateway_host="127.0.0.1",
+        gateway_port=8000,
+        ehr_core_url="http://ehr-core.local",
+        soc_db_path=str(soc_db),
+        jwt_secret=SHARED_SECRET,
+        jwt_algorithm="HS256",
+        internal_service_key=SHARED_INTERNAL_KEY,
+        default_security_mode="MONITOR",
+        alert_threshold=50.0,
+        block_threshold=75.0,
+        auto_revoke_threshold=90.0,
+        cors_allow_origins=["*"],
+        ml_model_path="",
+    )
+    gw_app = create_gateway_app(settings=gw_settings, ehr_transport=httpx.ASGITransport(app=ehr_app))
+    with TestClient(gw_app) as client:
+        pt_token = client.post(
+            "/api/v1/auth/login", json={"email": "bn.an@aegishealth.vn", "password": "Aegis@123"}
+        ).json()["access_token"]
+        client.get("/api/v1/records/2", headers={"Authorization": f"Bearer {pt_token}"})
+        events = client.get("/gateway/events", params={"predicted_class": "BOLA_IDOR"}).json()
+        assert len(events) >= 1
+        client.patch(
+            f"/gateway/events/{events[0]['id']}/feedback",
+            json={"analyst_label": "BOLA_IDOR", "analyst_note": "Confirmed real BOLA"},
+        )
+
+    retrained = train_and_evaluate(
+        dataset_path=tmp_path / "ds.csv",
+        model_out=tmp_path / "model.joblib",
+        reports_dir=tmp_path / "reports",
+        seed=42,
+        scale=0.15,
+        regenerate_dataset=True,
+        include_soc_db=True,
+        soc_database_url=soc_url,
+    )
+    assert retrained["dataset"]["feedback_samples_merged"] >= 3
+
 
 def test_idempotent_schema_migration_adds_ml_details_column(tmp_path: Path):
     db_file = tmp_path / "legacy_soc.db"
@@ -208,7 +321,8 @@ def test_idempotent_schema_migration_adds_ml_details_column(tmp_path: Path):
     assert "ml_details_json" not in {c["name"] for c in inspect(engine).get_columns("security_events")}
 
     ensure_soc_schema_migrations(engine)
-    assert "ml_details_json" in {c["name"] for c in inspect(engine).get_columns("security_events")}
+    cols = {c["name"] for c in inspect(engine).get_columns("security_events")}
+    assert {"ml_details_json", "analyst_label", "analyst_note"}.issubset(cols)
 
     # Gọi lần 2 vẫn an toàn (idempotent)
     ensure_soc_schema_migrations(engine)

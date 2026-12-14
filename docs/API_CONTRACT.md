@@ -82,12 +82,22 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
 
 | Method | Path | Mô tả |
 | :--- | :--- | :--- |
-| `GET` | `/gateway/health` | Trạng thái Gateway + kết nối tới `EHR_CORE_URL` + chế độ hiện tại |
+| `GET` | `/gateway/health` | Trạng thái Gateway, `database_backend`, kết nối tới `EHR_CORE_URL`, chế độ hiện tại & `model_engine` |
 | `GET` / `PATCH` | `/gateway/policy` | Đọc / đổi `mode` (`MONITOR` \| `ENFORCE`), `alert_threshold`, `block_threshold`, `auto_revoke_threshold` |
-| `GET` | `/gateway/events?limit=50` | Lấy lịch sử sự kiện lưu lượng API & cảnh báo AI gần nhất |
+| `GET` | `/gateway/events` | Lấy sự kiện lưu lượng API; hỗ trợ lọc `?limit=60&predicted_class=...&decision=...&client_ip=...&user_role=...&min_risk=50&search=...` |
+| `GET` | `/gateway/events/export.csv` | Xuất toàn bộ sự kiện + 18 đặc trưng hành vi ra CSV UTF-8 BOM |
+| `PATCH` | `/gateway/events/{event_id}/feedback` | Chuyên viên SOC gắn nhãn xác nhận `analyst_label` + `analyst_note` (Human-in-the-Loop) |
+| `GET` | `/gateway/feedback/summary` | Thống kê tổng mẫu đã gán nhãn, số True Positive và số False Positive đã hiệu chỉnh |
 | `DELETE` | `/gateway/events` | Xóa nhanh log cũ trước khi bắt đầu buổi demo |
-| `GET` | `/gateway/stats` | Thống kê tổng request, số cảnh báo, số bị chặn, phân bố theo loại tấn công |
+| `GET` | `/gateway/stats` | Thống kê tổng request, cảnh báo, bị chặn, JWT thu hồi, IP bị chặn, mẫu feedback và độ trễ TB |
+| `GET` | `/gateway/analytics` | Tổng hợp Top IP tấn công, Top Endpoint bị nhắm, phân bố theo mức rủi ro, vai trò và quyết định |
 | `GET` / `POST` / `DELETE` | `/gateway/revoked-tokens` | Xem, thu hồi thủ công hoặc mở khóa JWT (`jti`) |
+| `GET` / `POST` / `DELETE` | `/gateway/blocked-ips` | Xem, cô lập hoặc gỡ chặn theo địa chỉ IP nguồn (`client_ip`) |
+| `POST` | `/gateway/incidents/report` | Tổng hợp báo cáo sự cố an ninh API chuẩn OWASP (JSON + Markdown, hỗ trợ tùy chọn `use_llm: true` với `GEMINI_API_KEY`) |
+| `GET` | `/gateway/ml-metrics` | Báo cáo thực nghiệm ML (`primary_model`, `model_comparison`, `per_class_metrics`, `zero_day_evaluation`, `confusion_matrix`, `feature_importances`, `available_charts`) |
+| `GET` | `/gateway/ml-charts/{chart_name}` | Ảnh PNG biểu đồ thực nghiệm (`confusion_matrix.png`, `roc_curves.png`, `feature_importance.png`, `model_comparison.png`, `latency_benchmark.png`) |
+| `GET` | `/gateway/benchmark` | Kết quả đo hiệu năng P50/P95/P99 & throughput (`benchmark.json`) |
+| `POST` | `/gateway/reload-model` | Nạp lại gói model `aegis_ensemble.joblib` vào RAM không cần khởi động lại Gateway |
 | `GET` / `PATCH` | `/gateway/lab-config` | Proxy sang EHR `/internal/lab-config` để bật/tắt cấu hình lỗ hổng ngay trên SOC |
 | `WS` | `/ws/telemetry` | Kênh WebSocket phát sự kiện real-time mỗi khi có request đi qua Gateway |
 
@@ -106,16 +116,32 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
     "user_email": "bn.an@aegishealth.vn",
     "user_role": "PATIENT",
     "jti": "9c3d4f1a-...",
-    "risk_score": 92.5,
+    "risk_score": 96.0,
     "predicted_class": "BOLA_IDOR",
     "decision": "BLOCK_AND_REVOKE",
     "security_mode": "ENFORCE",
-    "latency_ms": 14.2,
+    "model_engine": "ml-ensemble-iforest-rf",
+    "latency_ms": 18.4,
     "reasons": [
-      "Truy cập hồ sơ của bệnh nhân khác (owner_mismatch=1)",
-      "Mẫu quét ID tuần tự liên tiếp trong 60s"
+      "AI Ensemble (BOLA_IDOR): Random Forest 99.4% · Isolation Forest bất thường 87.2/100",
+      "Truy cập hồ sơ không thuộc quyền sở hữu bệnh nhân (owner_mismatch=1)"
     ],
-    "features": { "...": "18 đặc trưng hành vi" }
+    "features": { "...": "18 đặc trưng hành vi" },
+    "ml_details": {
+      "rf_probabilities": {
+        "NORMAL": 0.006,
+        "BOLA_IDOR": 0.994,
+        "BFLA": 0.0,
+        "BOPLA_MASS_ASSIGNMENT": 0.0,
+        "INSIDER_ABUSE": 0.0
+      },
+      "rf_attack_probability": 0.994,
+      "iforest_anomaly_score": 87.2
+    },
+    "analyst_label": null,
+    "analyst_note": null
   }
 }
 ```
+
+Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `REVOKED_SESSION`, `BLOCKED_IP`.

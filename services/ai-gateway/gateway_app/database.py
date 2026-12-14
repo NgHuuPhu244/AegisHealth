@@ -69,6 +69,12 @@ def ensure_soc_schema_migrations(engine) -> None:
     if not inspector.has_table("security_events"):
         return
     existing_cols = {col["name"] for col in inspector.get_columns("security_events")}
-    if "ml_details_json" not in existing_cols:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE security_events ADD COLUMN ml_details_json TEXT"))
+    migrations = [
+        ("ml_details_json", "ALTER TABLE security_events ADD COLUMN ml_details_json TEXT"),
+        ("analyst_label", "ALTER TABLE security_events ADD COLUMN analyst_label VARCHAR(64)"),
+        ("analyst_note", "ALTER TABLE security_events ADD COLUMN analyst_note VARCHAR(255)"),
+    ]
+    for col_name, ddl in migrations:
+        if col_name not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text(ddl))
