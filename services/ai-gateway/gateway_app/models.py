@@ -33,6 +33,21 @@ class SecurityEvent(SocBase):
     latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
     reasons_json: Mapped[str] = mapped_column(Text, default="[]")
     features_json: Mapped[str] = mapped_column(Text, default="{}")
+    ml_details_json: Mapped[str] = mapped_column(Text, default="{}")
+    analyst_label: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    analyst_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class BlockedIP(SocBase):
+    """Danh sách IP nguồn bị cô lập/chặn tại AI Security Gateway (kể cả khi đổi JWT mới)."""
+
+    __tablename__ = "blocked_ips"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_ip: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    reason: Mapped[str] = mapped_column(String(255), nullable=False)
+    blocked_by: Mapped[str] = mapped_column(String(32), default="SOC_ADMIN")
+    blocked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class RevokedToken(SocBase):

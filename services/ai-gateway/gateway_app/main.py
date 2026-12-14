@@ -14,9 +14,9 @@ from sqlalchemy import select
 
 from .config import GatewaySettings, get_gateway_settings
 from .context_client import EhrContextClient
-from .database import SocBase, ensure_mysql_database_exists, make_soc_session_factory
+from .database import SocBase, ensure_mysql_database_exists, ensure_soc_schema_migrations, make_soc_session_factory
 from .detector import HybridRiskEngine
-from .models import RevokedToken, SecurityEvent
+from .models import BlockedIP, RevokedToken, SecurityEvent
 from .routers import soc
 from .window_tracker import SlidingWindowTracker, parse_resource_target
 from .ws_manager import TelemetryWsManager
@@ -68,6 +68,7 @@ def create_gateway_app(
     async def lifespan(application: FastAPI):
         ensure_mysql_database_exists(cfg.database_url)
         SocBase.metadata.create_all(bind=engine)
+        ensure_soc_schema_migrations(engine)
         with session_local() as db:
             soc.get_or_create_policy(
                 db, cfg.default_security_mode, cfg.alert_threshold, cfg.block_threshold, cfg.auto_revoke_threshold
@@ -155,10 +156,50 @@ def create_gateway_app(
             block_threshold = policy.block_threshold
             auto_revoke_threshold = policy.auto_revoke_threshold
 
+            # 0. Kiểm tra IP nguồn có đang nằm trong danh sách cô lập (BlockedIP) không
+            blocked_ip_row = db.scalar(select(BlockedIP).where(BlockedIP.client_ip == client_ip))
+
             # 1. Kiểm tra JWT đã bị thu hồi trước đó chưa
             revoked_row = None
             if jti:
                 revoked_row = db.scalar(select(RevokedToken).where(RevokedToken.jti == jti))
+
+        if blocked_ip_row is not None:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            event_payload = await _persist_and_broadcast(
+                session_local=session_local,
+                ws_manager=ws_manager,
+                client_ip=client_ip,
+                method=request.method,
+                path=full_path,
+                status_code=403,
+                user_id=user_id,
+                user_email=user_email,
+                user_role=user_role,
+                jti=jti,
+                risk_score=100.0,
+                predicted_class="BLOCKED_IP",
+                decision="IP_BLOCKED",
+                security_mode=security_mode,
+                model_engine=detector.model_engine,
+                latency_ms=latency_ms,
+                reasons=[f"Địa chỉ IP {client_ip} đang bị cô lập bởi SOC: {blocked_ip_row.reason}"],
+                features={},
+            )
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": f"Địa chỉ IP {client_ip} đã bị Aegis AI Security Gateway chặn.",
+                    "decision": "IP_BLOCKED",
+                    "reason": blocked_ip_row.reason,
+                    "event_id": event_payload["id"],
+                },
+                headers={
+                    "X-Aegis-Decision": "IP_BLOCKED",
+                    "X-Aegis-Risk-Score": "100.0",
+                    "X-Aegis-Class": "BLOCKED_IP",
+                },
+            )
 
         if revoked_row is not None:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -278,6 +319,7 @@ def create_gateway_app(
                 latency_ms=latency_ms,
                 reasons=detection.reasons,
                 features=features,
+                ml_details=detection.ml_details,
             )
             return JSONResponse(
                 status_code=403,
@@ -361,6 +403,7 @@ def create_gateway_app(
             latency_ms=latency_ms,
             reasons=detection.reasons,
             features=features,
+            ml_details=detection.ml_details,
         )
 
         resp_headers = {
@@ -402,6 +445,7 @@ async def _persist_and_broadcast(
     latency_ms: float,
     reasons: list[str],
     features: dict[str, Any],
+    ml_details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     with session_local() as db:
         ev = SecurityEvent(
@@ -421,6 +465,7 @@ async def _persist_and_broadcast(
             latency_ms=latency_ms,
             reasons_json=json.dumps(reasons, ensure_ascii=False),
             features_json=json.dumps(features, ensure_ascii=False),
+            ml_details_json=json.dumps(ml_details or {}, ensure_ascii=False),
         )
         db.add(ev)
         db.commit()

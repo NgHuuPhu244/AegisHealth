@@ -1,17 +1,60 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
+from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.orm import Session
 
-from ..models import GatewayPolicy, RevokedToken, SecurityEvent
+from ..incident_report import build_incident_report
+from ..models import BlockedIP, GatewayPolicy, RevokedToken, SecurityEvent
 
 router = APIRouter(prefix="/gateway", tags=["soc-control"])
+
+VALID_ANALYST_LABELS = {
+    "NORMAL",
+    "BOLA_IDOR",
+    "BFLA",
+    "BOPLA_MASS_ASSIGNMENT",
+    "INSIDER_ABUSE",
+}
+
+ALLOWED_ML_CHARTS = {
+    "confusion_matrix.png",
+    "roc_curves.png",
+    "feature_importance.png",
+    "model_comparison.png",
+    "latency_benchmark.png",
+}
+
+CSV_FEATURE_COLUMNS = [
+    "role_code",
+    "http_method_write",
+    "is_sensitive_endpoint",
+    "is_admin_or_privileged_endpoint",
+    "role_endpoint_mismatch",
+    "owner_mismatch",
+    "unassigned_patient_access",
+    "cross_department_access",
+    "off_shift_access",
+    "suspicious_body_field_count",
+    "req_count_60s",
+    "unique_resource_ids_60s",
+    "sequential_id_ratio_60s",
+    "owner_mismatch_ratio_60s",
+    "cross_dept_ratio_60s",
+    "unassigned_ratio_60s",
+    "error_4xx_ratio_60s",
+    "avg_inter_request_ms_60s",
+]
 
 
 def get_soc_db(request: Request):
@@ -43,10 +86,15 @@ def serialize_event(ev: SecurityEvent) -> dict[str, Any]:
         "latency_ms": ev.latency_ms,
         "reasons": json.loads(ev.reasons_json or "[]"),
         "features": json.loads(ev.features_json or "{}"),
+        "ml_details": json.loads(ev.ml_details_json or "{}"),
+        "analyst_label": ev.analyst_label,
+        "analyst_note": ev.analyst_note,
     }
 
 
-def get_or_create_policy(db: Session, default_mode: str, alert_t: float, block_t: float, revoke_t: float) -> GatewayPolicy:
+def get_or_create_policy(
+    db: Session, default_mode: str, alert_t: float, block_t: float, revoke_t: float
+) -> GatewayPolicy:
     policy = db.get(GatewayPolicy, 1)
     if policy is None:
         policy = GatewayPolicy(
@@ -80,6 +128,23 @@ class LabConfigPatch(BaseModel):
     vuln_bola_records: bool | None = None
     vuln_bfla_endpoints: bool | None = None
     vuln_bopla_mass_assignment: bool | None = None
+
+
+class AnalystFeedbackPatch(BaseModel):
+    analyst_label: str
+    analyst_note: str | None = None
+
+
+class BlockIpCreate(BaseModel):
+    client_ip: str
+    reason: str = "Cô lập địa chỉ IP tấn công bởi quản trị viên SOC"
+
+
+class IncidentReportRequest(BaseModel):
+    client_ip: str | None = None
+    user_email: str | None = None
+    limit: int = 200
+    use_llm: bool = False
 
 
 @router.get("/health")
@@ -147,9 +212,98 @@ def update_policy(payload: PolicyPatch, request: Request, db: Session = Depends(
 
 
 @router.get("/events")
-def list_events(limit: int = Query(default=60, ge=1, le=500), db: Session = Depends(get_soc_db)):
-    rows = db.scalars(select(SecurityEvent).order_by(desc(SecurityEvent.id)).limit(limit)).all()
+def list_events(
+    limit: int = Query(default=60, ge=1, le=500),
+    predicted_class: str | None = Query(default=None),
+    decision: str | None = Query(default=None),
+    client_ip: str | None = Query(default=None),
+    user_role: str | None = Query(default=None),
+    min_risk: float | None = Query(default=None, ge=0.0, le=100.0),
+    search: str | None = Query(default=None),
+    db: Session = Depends(get_soc_db),
+):
+    stmt = select(SecurityEvent)
+    if predicted_class:
+        stmt = stmt.where(SecurityEvent.predicted_class == predicted_class.strip().upper())
+    if decision:
+        stmt = stmt.where(SecurityEvent.decision == decision.strip().upper())
+    if client_ip:
+        stmt = stmt.where(SecurityEvent.client_ip == client_ip.strip())
+    if user_role:
+        stmt = stmt.where(SecurityEvent.user_role == user_role.strip().upper())
+    if min_risk is not None:
+        stmt = stmt.where(SecurityEvent.risk_score >= min_risk)
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                SecurityEvent.path.ilike(pattern),
+                SecurityEvent.user_email.ilike(pattern),
+                SecurityEvent.client_ip.ilike(pattern),
+            )
+        )
+    rows = db.scalars(stmt.order_by(desc(SecurityEvent.id)).limit(limit)).all()
     return [serialize_event(ev) for ev in rows]
+
+
+@router.get("/events/export.csv")
+def export_events_csv(
+    limit: int = Query(default=1000, ge=1, le=10000),
+    db: Session = Depends(get_soc_db),
+):
+    """Xuất toàn bộ nhật ký sự kiện + 18 đặc trưng hành vi ra CSV (UTF-8 BOM mở chuẩn trên Excel)."""
+    rows = db.scalars(select(SecurityEvent).order_by(desc(SecurityEvent.id)).limit(limit)).all()
+    buf = io.StringIO()
+    buf.write("\ufeff")  # UTF-8 BOM
+    writer = csv.writer(buf)
+    header = [
+        "id",
+        "timestamp",
+        "client_ip",
+        "method",
+        "path",
+        "status_code",
+        "user_email",
+        "user_role",
+        "predicted_class",
+        "risk_score",
+        "decision",
+        "security_mode",
+        "model_engine",
+        "latency_ms",
+        "reasons",
+        *CSV_FEATURE_COLUMNS,
+    ]
+    writer.writerow(header)
+    for ev in rows:
+        feats = json.loads(ev.features_json or "{}")
+        reasons = " | ".join(json.loads(ev.reasons_json or "[]"))
+        writer.writerow(
+            [
+                ev.id,
+                ev.timestamp.isoformat() if ev.timestamp else "",
+                ev.client_ip,
+                ev.method,
+                ev.path,
+                ev.status_code,
+                ev.user_email or "",
+                ev.user_role,
+                ev.predicted_class,
+                ev.risk_score,
+                ev.decision,
+                ev.security_mode,
+                ev.model_engine,
+                ev.latency_ms,
+                reasons,
+                *[feats.get(col, "") for col in CSV_FEATURE_COLUMNS],
+            ]
+        )
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="aegishealth_security_events.csv"'},
+    )
 
 
 @router.delete("/events")
@@ -169,12 +323,16 @@ def get_stats(db: Session = Depends(get_soc_db)):
     blocked = (
         db.scalar(
             select(func.count(SecurityEvent.id)).where(
-                SecurityEvent.decision.in_(["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN"])
+                SecurityEvent.decision.in_(["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN", "IP_BLOCKED"])
             )
         )
         or 0
     )
     revoked_count = db.scalar(select(func.count(RevokedToken.id))) or 0
+    blocked_ip_count = db.scalar(select(func.count(BlockedIP.id))) or 0
+    feedback_count = (
+        db.scalar(select(func.count(SecurityEvent.id)).where(SecurityEvent.analyst_label.is_not(None))) or 0
+    )
 
     by_class_rows = db.execute(
         select(SecurityEvent.predicted_class, func.count(SecurityEvent.id)).group_by(SecurityEvent.predicted_class)
@@ -187,8 +345,49 @@ def get_stats(db: Session = Depends(get_soc_db)):
         "total_alerts": alerts,
         "total_blocked": blocked,
         "revoked_tokens": revoked_count,
+        "blocked_ips": blocked_ip_count,
+        "analyst_feedback_count": feedback_count,
         "avg_latency_ms": round(float(avg_latency), 2),
         "by_class": by_class,
+    }
+
+
+@router.get("/analytics")
+def get_soc_analytics(limit: int = Query(default=500, ge=10, le=5000), db: Session = Depends(get_soc_db)):
+    """Tổng hợp phân tích SOC cho dashboard: Top IP tấn công, Top Endpoint bị nhắm, phân bố rủi ro & vai trò."""
+    rows = db.scalars(select(SecurityEvent).order_by(desc(SecurityEvent.id)).limit(limit)).all()
+    ip_alerts: Counter[str] = Counter()
+    path_alerts: Counter[str] = Counter()
+    by_class: Counter[str] = Counter()
+    by_decision: Counter[str] = Counter()
+    by_role: Counter[str] = Counter()
+    risk_buckets = {"low_0_49": 0, "medium_50_74": 0, "high_75_89": 0, "critical_90_100": 0}
+
+    for ev in rows:
+        by_class[ev.predicted_class] += 1
+        by_decision[ev.decision] += 1
+        by_role[ev.user_role] += 1
+        if ev.risk_score >= 90:
+            risk_buckets["critical_90_100"] += 1
+        elif ev.risk_score >= 75:
+            risk_buckets["high_75_89"] += 1
+        elif ev.risk_score >= 50:
+            risk_buckets["medium_50_74"] += 1
+        else:
+            risk_buckets["low_0_49"] += 1
+
+        if ev.predicted_class != "NORMAL":
+            ip_alerts[ev.client_ip] += 1
+            path_alerts[f"{ev.method} {ev.path}"] += 1
+
+    return {
+        "analyzed_events": len(rows),
+        "top_attacking_ips": [{"client_ip": ip, "alert_count": cnt} for ip, cnt in ip_alerts.most_common(10)],
+        "top_targeted_endpoints": [{"endpoint": ep, "alert_count": cnt} for ep, cnt in path_alerts.most_common(10)],
+        "by_class": dict(by_class),
+        "by_decision": dict(by_decision),
+        "by_role": dict(by_role),
+        "risk_buckets": risk_buckets,
     }
 
 
@@ -251,3 +450,156 @@ async def proxy_patch_lab_config(payload: LabConfigPatch, request: Request):
     if updated is None:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Không thể cập nhật Lab Config trên EHR Core.")
     return updated
+
+
+@router.get("/ml-metrics")
+def get_ml_metrics(request: Request):
+    """Trả về báo cáo thực nghiệm mô hình AI/ML (Precision, Recall, F1, ROC-AUC, Zero-Day, Confusion Matrix)."""
+    cfg = request.app.state.settings
+    detector = request.app.state.detector
+    metrics_path = Path(cfg.ml_metrics_path) if cfg.ml_metrics_path else None
+    if not metrics_path or not metrics_path.exists():
+        return {
+            "available": False,
+            "model_engine": detector.model_engine,
+            "message": "Chưa có file metrics.json. Hãy chạy: python ml/train_models.py",
+        }
+    data = json.loads(metrics_path.read_text(encoding="utf-8"))
+    reports_dir = Path(cfg.ml_reports_dir) if cfg.ml_reports_dir else metrics_path.parent
+    available_charts = sorted([name for name in ALLOWED_ML_CHARTS if (reports_dir / name).exists()])
+    return {
+        "available": True,
+        "model_engine": detector.model_engine,
+        "available_charts": available_charts,
+        **data,
+    }
+
+
+@router.get("/ml-charts/{chart_name}")
+def get_ml_chart(chart_name: str, request: Request):
+    """Phục vụ ảnh biểu đồ PNG đã sinh từ pipeline ML/Benchmark cho giao diện SOC Analytics."""
+    if chart_name not in ALLOWED_ML_CHARTS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tên biểu đồ không hợp lệ.")
+    cfg = request.app.state.settings
+    reports_dir = Path(cfg.ml_reports_dir) if cfg.ml_reports_dir else Path(cfg.ml_metrics_path).parent
+    chart_path = (reports_dir / chart_name).resolve()
+    if not chart_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Biểu đồ chưa được sinh trên máy.")
+    return FileResponse(path=str(chart_path), media_type="image/png")
+
+
+@router.get("/benchmark")
+def get_gateway_benchmark(request: Request):
+    """Trả về số liệu đo benchmark hiệu năng P50/P95/P99 & throughput của AI Gateway."""
+    cfg = request.app.state.settings
+    reports_dir = Path(cfg.ml_reports_dir) if cfg.ml_reports_dir else Path(cfg.ml_metrics_path).parent
+    bench_path = reports_dir / "benchmark.json"
+    if not bench_path.exists():
+        return {
+            "available": False,
+            "message": "Chưa có file benchmark.json. Hãy chạy: python ml/benchmark_gateway.py",
+        }
+    return {"available": True, **json.loads(bench_path.read_text(encoding="utf-8"))}
+
+
+@router.post("/reload-model")
+def reload_ml_model(request: Request):
+    """Nạp lại model Ensemble `.joblib` mà không cần khởi động lại Gateway."""
+    detector = request.app.state.detector
+    loaded = detector.reload_model()
+    return {
+        "reloaded": loaded,
+        "model_engine": detector.model_engine,
+        "model_path": str(detector.ml_model_path) if detector.ml_model_path else None,
+    }
+
+
+@router.patch("/events/{event_id}/feedback")
+def label_event_feedback(event_id: int, payload: AnalystFeedbackPatch, db: Session = Depends(get_soc_db)):
+    """Human-in-the-Loop: Chuyên viên SOC gắn nhãn xác thực (True Positive / False Positive) phục vụ retrain ML."""
+    label = payload.analyst_label.strip().upper()
+    if label not in VALID_ANALYST_LABELS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"analyst_label phải thuộc {sorted(VALID_ANALYST_LABELS)}",
+        )
+    ev = db.get(SecurityEvent, event_id)
+    if ev is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy sự kiện.")
+    ev.analyst_label = label
+    ev.analyst_note = payload.analyst_note.strip() if payload.analyst_note else None
+    db.commit()
+    db.refresh(ev)
+    return serialize_event(ev)
+
+
+@router.get("/feedback/summary")
+def get_feedback_summary(db: Session = Depends(get_soc_db)):
+    """Thống kê số mẫu đã được chuyên viên SOC xác nhận nhãn để đưa vào vòng huấn luyện lại ML."""
+    rows = db.scalars(select(SecurityEvent).where(SecurityEvent.analyst_label.is_not(None))).all()
+    by_label = Counter(r.analyst_label for r in rows if r.analyst_label)
+    false_positives = sum(1 for r in rows if r.predicted_class != "NORMAL" and r.analyst_label == "NORMAL")
+    confirmed_attacks = sum(1 for r in rows if r.analyst_label != "NORMAL")
+    return {
+        "total_labeled": len(rows),
+        "confirmed_attacks": confirmed_attacks,
+        "marked_false_positives": false_positives,
+        "by_label": dict(by_label),
+    }
+
+
+@router.get("/blocked-ips")
+def list_blocked_ips(db: Session = Depends(get_soc_db)):
+    rows = db.scalars(select(BlockedIP).order_by(desc(BlockedIP.id))).all()
+    return [
+        {
+            "id": r.id,
+            "client_ip": r.client_ip,
+            "reason": r.reason,
+            "blocked_by": r.blocked_by,
+            "blocked_at": r.blocked_at.isoformat() if r.blocked_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/blocked-ips", status_code=status.HTTP_201_CREATED)
+def block_client_ip(payload: BlockIpCreate, db: Session = Depends(get_soc_db)):
+    ip = payload.client_ip.strip()
+    if not ip:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="client_ip không được để trống.")
+    existing = db.scalar(select(BlockedIP).where(BlockedIP.client_ip == ip))
+    if existing is not None:
+        return {"client_ip": existing.client_ip, "already_blocked": True}
+    row = BlockedIP(client_ip=ip, reason=payload.reason.strip(), blocked_by="SOC_ADMIN")
+    db.add(row)
+    db.commit()
+    return {"client_ip": row.client_ip, "blocked": True}
+
+
+@router.delete("/blocked-ips/{client_ip}")
+def unblock_client_ip(client_ip: str, db: Session = Depends(get_soc_db)):
+    row = db.scalar(select(BlockedIP).where(BlockedIP.client_ip == client_ip.strip()))
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IP không nằm trong danh sách bị chặn.")
+    db.delete(row)
+    db.commit()
+    return {"client_ip": client_ip, "unblocked": True}
+
+
+@router.post("/incidents/report")
+def generate_incident_report(payload: IncidentReportRequest, db: Session = Depends(get_soc_db)):
+    """Tổng hợp báo cáo sự cố an ninh API chuẩn OWASP từ nhật ký thật trong DB."""
+    limit = max(10, min(2000, int(payload.limit)))
+    stmt = select(SecurityEvent)
+    if payload.client_ip and payload.client_ip.strip():
+        stmt = stmt.where(SecurityEvent.client_ip == payload.client_ip.strip())
+    if payload.user_email and payload.user_email.strip():
+        stmt = stmt.where(SecurityEvent.user_email == payload.user_email.strip().lower())
+    events = list(db.scalars(stmt.order_by(desc(SecurityEvent.id)).limit(limit)).all())
+    return build_incident_report(
+        events,
+        client_ip=payload.client_ip,
+        user_email=payload.user_email,
+        use_llm=payload.use_llm,
+    )
