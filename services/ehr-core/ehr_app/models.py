@@ -47,6 +47,12 @@ class Patient(Base):
     gender: Mapped[str] = mapped_column(String(16), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     national_id_masked: Mapped[str] = mapped_column(String(32), nullable=False)
+    blood_type: Mapped[str] = mapped_column(String(24), default="Chưa xác định", nullable=False)
+    allergies: Mapped[str] = mapped_column(String(255), default="Chưa ghi nhận dị ứng thuốc", nullable=False)
+    chronic_conditions: Mapped[str] = mapped_column(
+        String(255), default="Chưa ghi nhận bệnh nền mạn tính", nullable=False
+    )
+    insurance_code: Mapped[str] = mapped_column(String(40), default="Đang cập nhật", nullable=False)
     department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True, nullable=True)
 
@@ -104,6 +110,32 @@ class Prescription(Base):
     dosage: Mapped[str] = mapped_column(String(160), nullable=False)
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class Appointment(Base):
+    """Vòng đời lượt khám lâm sàng: WAITING (Bệnh nhân đặt) -> TRIAGED (Điều dưỡng sàng lọc) -> IN_EXAM -> COMPLETED."""
+
+    __tablename__ = "appointments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    assigned_doctor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    triage_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    medical_record_id: Mapped[int | None] = mapped_column(ForeignKey("medical_records.id"), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    preferred_date: Mapped[str] = mapped_column(String(20), nullable=False)
+    priority: Mapped[str] = mapped_column(String(16), default="NORMAL")  # NORMAL | URGENT
+    triage_vitals: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    triage_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="WAITING")  # WAITING | TRIAGED | IN_EXAM | COMPLETED | CANCELLED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    patient: Mapped[Patient] = relationship("Patient")
+    department: Mapped[Department] = relationship("Department")
+    assigned_doctor: Mapped[User | None] = relationship("User", foreign_keys=[assigned_doctor_id])
+    triage_nurse: Mapped[User | None] = relationship("User", foreign_keys=[triage_nurse_id])
 
 
 class LabSecurityConfig(Base):

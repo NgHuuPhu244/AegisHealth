@@ -1,104 +1,230 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowClockwise,
   CheckCircle,
-  LockSimpleOpen,
-  Prohibit,
+  Fingerprint,
+  Key,
+  Lock,
   Pulse,
   ShieldCheck,
-  ShieldSlash,
-  Trash,
+  ShieldWarning,
+  SlidersHorizontal,
   WarningOctagon,
+  X,
 } from "@phosphor-icons/react";
 import {
-  clearGatewayEvents,
+  blockIpApi,
+  fetchActiveSessions,
+  fetchBlockedIps,
   fetchGatewayEvents,
   fetchGatewayHealth,
   fetchGatewayPolicy,
   fetchGatewayStats,
-  fetchLabConfig,
   fetchRevokedTokens,
+  loadSocAdminKey,
   restoreTokenApi,
   revokeTokenApi,
+  saveSocAdminKey,
+  submitEventFeedbackApi,
   toWebSocketUrl,
+  unblockIpApi,
   updateGatewayPolicy,
-  updateLabConfig,
+  verifyAuditChainApi,
 } from "../lib/api";
 import type {
+  ActiveSessionsResponse,
+  AuditVerifyResult,
+  BlockedIpItem,
+  EventFilterParams,
   GatewayHealth,
   GatewayPolicy,
-  LabSecurityConfig,
   RevokedTokenItem,
   SecurityEvent,
+  SocAuthHeaders,
   SocStats,
 } from "../types";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { useToast } from "./ui/ToastProvider";
+import { ActiveSessionsTab } from "./soc/ActiveSessionsTab";
+import { LiveFeedTab } from "./soc/LiveFeedTab";
+import { PolicyDrawer } from "./soc/PolicyDrawer";
+
+const MlAnalyticsTab = lazy(() => import("./soc/MlAnalyticsTab"));
+const ReportsAuditTab = lazy(() => import("./soc/ReportsAuditTab"));
+
+export type SocSubTab = "live" | "sessions" | "analytics" | "reports";
 
 interface Props {
   gatewayUrl: string;
+  activeTab: SocSubTab;
+  onTabChange: (tab: SocSubTab) => void;
+  adminBearerToken?: string | null;
 }
 
-function decisionBadge(decision: string) {
-  if (decision === "ALLOW") return "bg-emerald-100 text-emerald-800";
-  if (decision === "ALERT") return "bg-amber-100 text-amber-900";
-  return "bg-rose-100 text-rose-800";
-}
+type PendingConfirm =
+  | { kind: "revoke_jwt"; ev: SecurityEvent }
+  | { kind: "block_ip"; ev: SecurityEvent }
+  | { kind: "unblock_ip"; ip: string }
+  | { kind: "restore_token"; jti: string };
 
-function classBadge(cls: string) {
-  if (cls === "NORMAL") return "bg-slate-100 text-slate-700";
-  return "bg-rose-50 text-rose-800 border border-rose-200";
-}
+export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerToken }: Props) {
+  const { pushToast } = useToast();
 
-export function SocWorkspace({ gatewayUrl }: Props) {
   const [health, setHealth] = useState<GatewayHealth | null>(null);
   const [policy, setPolicy] = useState<GatewayPolicy | null>(null);
-  const [labConfig, setLabConfig] = useState<LabSecurityConfig | null>(null);
   const [stats, setStats] = useState<SocStats | null>(null);
   const [events, setEvents] = useState<SecurityEvent[]>([]);
-  const [revoked, setRevoked] = useState<RevokedTokenItem[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const [filters, setFilters] = useState<EventFilterParams>({ limit: 300 });
+  const [loadingEvents, setLoadingEvents] = useState(true);
 
-  const loadSnapshot = useCallback(async () => {
-    try {
-      setLoadError(null);
-      const [h, p, s, evs, rvk] = await Promise.all([
-        fetchGatewayHealth(gatewayUrl),
-        fetchGatewayPolicy(gatewayUrl),
-        fetchGatewayStats(gatewayUrl),
-        fetchGatewayEvents(gatewayUrl, 80),
-        fetchRevokedTokens(gatewayUrl),
-      ]);
-      setHealth(h);
-      setPolicy(p);
-      setStats(s);
-      setEvents(evs);
-      setRevoked(rvk);
-      setSelectedEvent((prev) => prev ?? evs[0] ?? null);
-      if (h.ehr_reachable) {
-        fetchLabConfig(gatewayUrl)
-          .then(setLabConfig)
-          .catch(() => setLabConfig(null));
-      } else {
-        setLabConfig(null);
+  const [revokedTokens, setRevokedTokens] = useState<RevokedTokenItem[]>([]);
+  const [blockedIps, setBlockedIps] = useState<BlockedIpItem[]>([]);
+  const [activeSessions, setActiveSessions] = useState<ActiveSessionsResponse | null>(null);
+  const [auditStatus, setAuditStatus] = useState<AuditVerifyResult | null>(null);
+  const [verifyingAudit, setVerifyingAudit] = useState(false);
+
+  const [wsConnected, setWsConnected] = useState(false);
+  const [streamPaused, setStreamPaused] = useState(false);
+  const [pausedBuffer, setPausedBuffer] = useState<SecurityEvent[]>([]);
+  const [freshEventIds, setFreshEventIds] = useState<Set<number>>(() => new Set());
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // SOC Admin Key popover & Policy Drawer
+  const [socAdminKey, setSocAdminKey] = useState<string>(() => loadSocAdminKey());
+  const [adminKeyPopover, setAdminKeyPopover] = useState(false);
+  const [draftAdminKey, setDraftAdminKey] = useState(socAdminKey);
+  const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
+
+  // Hộp xác nhận thao tác nhạy cảm
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const statsThrottleRef = useRef<number | null>(null);
+  const streamPausedRef = useRef(streamPaused);
+  const filtersRef = useRef(filters);
+
+  useEffect(() => {
+    streamPausedRef.current = streamPaused;
+  }, [streamPaused]);
+
+  useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
+
+  const socAuth: SocAuthHeaders = useMemo(
+    () => ({
+      adminKey: socAdminKey || undefined,
+      bearerToken: adminBearerToken || undefined,
+    }),
+    [socAdminKey, adminBearerToken]
+  );
+
+  // Đánh giá trạng thái nguy cơ thực tế trong 5 phút gần nhất
+  const livePosture = useMemo(() => {
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    let recentAlerts = 0;
+    let recentCritical = 0;
+    for (const ev of events) {
+      const ts = Date.parse(ev.timestamp);
+      if (!Number.isFinite(ts) || ts < cutoff) continue;
+      if (ev.predicted_class !== "NORMAL") {
+        recentAlerts += 1;
+        if (ev.risk_score >= 85) recentCritical += 1;
       }
-    } catch (err: unknown) {
-      setLoadError(err instanceof Error ? err.message : "Không thể kết nối tới AI Security Gateway.");
     }
-  }, [gatewayUrl]);
+    if (recentCritical > 0 || recentAlerts >= 3) {
+      return {
+        tone: "danger" as const,
+        label: `Đang phát hiện tấn công · ${recentAlerts} sự cố / 5p`,
+      };
+    }
+    if (recentAlerts > 0) {
+      return {
+        tone: "warn" as const,
+        label: `Có hoạt động bất thường · ${recentAlerts} cảnh báo / 5p`,
+      };
+    }
+    return {
+      tone: "safe" as const,
+      label: "Hệ thống ổn định (5p qua)",
+    };
+  }, [events]);
+
+  const scheduleStatsRefresh = useCallback(() => {
+    if (statsThrottleRef.current !== null) return;
+    statsThrottleRef.current = window.setTimeout(() => {
+      statsThrottleRef.current = null;
+      fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+      fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
+    }, 800);
+  }, [gatewayUrl, socAuth]);
+
+  const runAuditVerify = useCallback(async () => {
+    setVerifyingAudit(true);
+    try {
+      const res = await verifyAuditChainApi(gatewayUrl, socAuth);
+      setAuditStatus(res);
+    } catch {
+      setAuditStatus(null);
+    } finally {
+      setVerifyingAudit(false);
+    }
+  }, [gatewayUrl, socAuth]);
+
+  const loadSnapshot = useCallback(
+    async (customFilters?: EventFilterParams) => {
+      const activeFilters = customFilters ?? filtersRef.current;
+      setLoadingEvents(true);
+      try {
+        setLoadError(null);
+        const [h, p, s, evs, rvk, ips, sess, audit] = await Promise.all([
+          fetchGatewayHealth(gatewayUrl),
+          fetchGatewayPolicy(gatewayUrl, socAuth),
+          fetchGatewayStats(gatewayUrl, socAuth),
+          fetchGatewayEvents(gatewayUrl, activeFilters, socAuth),
+          fetchRevokedTokens(gatewayUrl, socAuth),
+          fetchBlockedIps(gatewayUrl, socAuth),
+          fetchActiveSessions(gatewayUrl, socAuth),
+          verifyAuditChainApi(gatewayUrl, socAuth),
+        ]);
+        setHealth(h);
+        setPolicy(p);
+        setStats(s);
+        setEvents(evs);
+        setRevokedTokens(rvk);
+        setBlockedIps(ips);
+        setActiveSessions(sess);
+        setAuditStatus(audit);
+        const firstAlert = evs.find((item) => item.predicted_class !== "NORMAL");
+        setSelectedEvent((prev) =>
+          prev && evs.some((item) => item.id === prev.id)
+            ? evs.find((item) => item.id === prev.id) ?? firstAlert ?? evs[0] ?? null
+            : firstAlert ?? evs[0] ?? null
+        );
+      } catch (err: unknown) {
+        setLoadError(err instanceof Error ? err.message : "Không thể kết nối tới AI Security Gateway.");
+      } finally {
+        setLoadingEvents(false);
+      }
+    },
+    [gatewayUrl, socAuth]
+  );
 
   useEffect(() => {
     void loadSnapshot();
   }, [loadSnapshot]);
 
+  // WebSocket Telemetry thời gian thực (tối ưu không refetch bão HTTP)
   useEffect(() => {
     let closedByUser = false;
     let reconnectTimer: number | null = null;
 
     function connectWs() {
-      const wsUrl = toWebSocketUrl(gatewayUrl);
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(toWebSocketUrl(gatewayUrl, socAuth));
       wsRef.current = ws;
 
       ws.onopen = () => setWsConnected(true);
@@ -112,17 +238,54 @@ export function SocWorkspace({ gatewayUrl }: Props) {
       ws.onmessage = (msg) => {
         try {
           const payload = JSON.parse(msg.data) as { type?: string; event?: SecurityEvent };
-          if (payload.type === "security_event" && payload.event) {
-            const ev = payload.event;
-            setEvents((prev) => [ev, ...prev].slice(0, 120));
-            setSelectedEvent((prev) => prev ?? ev);
-            fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
-            if (ev.decision === "BLOCK_AND_REVOKE") {
-              fetchRevokedTokens(gatewayUrl).then(setRevoked).catch(() => {});
-            }
+          if (payload.type !== "security_event" || !payload.event) return;
+          const ev = payload.event;
+
+          setStats((prev) => {
+            if (!prev) return prev;
+            const isAlert = ev.predicted_class !== "NORMAL";
+            const isBlocked = ["BLOCK", "BLOCK_AND_REVOKE", "REVOKED_TOKEN", "IP_BLOCKED", "RATE_LIMITED"].includes(
+              ev.decision
+            );
+            return {
+              ...prev,
+              total_requests: prev.total_requests + 1,
+              total_alerts: prev.total_alerts + (isAlert ? 1 : 0),
+              total_blocked: prev.total_blocked + (isBlocked ? 1 : 0),
+            };
+          });
+          scheduleStatsRefresh();
+
+          if (ev.decision === "BLOCK_AND_REVOKE") {
+            fetchRevokedTokens(gatewayUrl, socAuth).then(setRevokedTokens).catch(() => {});
           }
+
+          const f = filtersRef.current;
+          const hasServerFilter = Boolean(f.predicted_class || f.decision || f.search || f.min_risk);
+          if (hasServerFilter) return;
+
+          if (streamPausedRef.current) {
+            setPausedBuffer((buf) => [ev, ...buf].slice(0, 100));
+            return;
+          }
+
+          setEvents((prev) => [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 300));
+          setSelectedEvent((prev) => prev ?? ev);
+          setFreshEventIds((prev) => {
+            const next = new Set(prev);
+            next.add(ev.id);
+            return next;
+          });
+          window.setTimeout(() => {
+            setFreshEventIds((prev) => {
+              if (!prev.has(ev.id)) return prev;
+              const next = new Set(prev);
+              next.delete(ev.id);
+              return next;
+            });
+          }, 1300);
         } catch {
-          // Bỏ qua thông điệp không đúng định dạng JSON
+          // Bỏ qua frame không hợp lệ
         }
       };
     }
@@ -131,405 +294,539 @@ export function SocWorkspace({ gatewayUrl }: Props) {
     return () => {
       closedByUser = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (statsThrottleRef.current !== null) {
+        window.clearTimeout(statsThrottleRef.current);
+        statsThrottleRef.current = null;
+      }
       wsRef.current?.close();
     };
-  }, [gatewayUrl]);
+  }, [gatewayUrl, socAuth, scheduleStatsRefresh]);
 
-  async function toggleSecurityMode(mode: "MONITOR" | "ENFORCE") {
-    const updated = await updateGatewayPolicy(gatewayUrl, { mode });
-    setPolicy(updated);
-    fetchGatewayHealth(gatewayUrl).then(setHealth).catch(() => {});
+  useEffect(() => {
+    if (activeTab !== "sessions") return;
+    fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
+    const timer = window.setInterval(() => {
+      fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, gatewayUrl, socAuth]);
+
+  function handleToggleStreamPause() {
+    if (streamPaused) {
+      if (pausedBuffer.length > 0) {
+        setEvents((prev) => {
+          const seen = new Set(pausedBuffer.map((e) => e.id));
+          return [...pausedBuffer, ...prev.filter((e) => !seen.has(e.id))].slice(0, 300);
+        });
+        setPausedBuffer([]);
+      }
+      setStreamPaused(false);
+    } else {
+      setStreamPaused(true);
+    }
   }
 
-  async function toggleLabFlag(key: keyof LabSecurityConfig) {
-    if (!labConfig) return;
-    const updated = await updateLabConfig(gatewayUrl, { [key]: !labConfig[key] });
-    setLabConfig(updated);
+  async function handleApplyFilters(next: EventFilterParams) {
+    const normalized = { ...next, limit: next.limit ?? 300 };
+    setFilters(normalized);
+    setLoadingEvents(true);
+    try {
+      const evs = await fetchGatewayEvents(gatewayUrl, normalized, socAuth);
+      setEvents(evs);
+      const firstAlert = evs.find((e) => e.predicted_class !== "NORMAL");
+      setSelectedEvent(firstAlert ?? evs[0] ?? null);
+    } catch (err: unknown) {
+      pushToast({
+        tone: "error",
+        title: "Lọc sự kiện thất bại",
+        description: err instanceof Error ? err.message : "Lỗi truy vấn Gateway.",
+      });
+    } finally {
+      setLoadingEvents(false);
+    }
   }
 
-  async function handleClearLogs() {
-    await clearGatewayEvents(gatewayUrl);
-    setEvents([]);
-    setSelectedEvent(null);
-    fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+  async function handleUpdatePolicy(patch: Partial<GatewayPolicy>) {
+    setSavingPolicy(true);
+    try {
+      const updated = await updateGatewayPolicy(gatewayUrl, patch, socAuth);
+      setPolicy(updated);
+      fetchGatewayHealth(gatewayUrl).then(setHealth).catch(() => {});
+      pushToast({
+        tone: updated.mode === "ENFORCE" ? "success" : "warning",
+        title: `Đã áp dụng chính sách (${updated.mode})`,
+        description: `Ngưỡng Cảnh báo ${updated.alert_threshold} · Chặn ${updated.block_threshold} · Thu hồi JWT ${updated.auto_revoke_threshold}`,
+      });
+    } catch (err: unknown) {
+      pushToast({
+        tone: "error",
+        title: "Không cập nhật được chính sách phòng thủ",
+        description: err instanceof Error ? err.message : "Cần X-SOC-Admin-Key hoặc ADMIN JWT.",
+      });
+    } finally {
+      setSavingPolicy(false);
+    }
   }
 
-  async function handleManualRevoke(ev: SecurityEvent) {
-    if (!ev.jti) return;
-    await revokeTokenApi(gatewayUrl, {
-      jti: ev.jti,
-      user_email: ev.user_email,
-      user_role: ev.user_role,
-      reason: `SOC thu hồi từ sự kiện #${ev.id} (${ev.predicted_class}, risk=${ev.risk_score})`,
+  async function handleSubmitFeedback(eventId: number, label: string, note: string) {
+    try {
+      const updated = await submitEventFeedbackApi(
+        gatewayUrl,
+        eventId,
+        { analyst_label: label, analyst_note: note || undefined },
+        socAuth
+      );
+      setEvents((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+      setSelectedEvent((prev) => (prev?.id === updated.id ? updated : prev));
+      fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+      pushToast({
+        tone: "success",
+        title: `Đã gắn nhãn ${label} cho Event #${eventId}`,
+        description: "Sẵn sàng đưa vào vòng huấn luyện lại mô hình (--include-soc-db).",
+      });
+    } catch (err: unknown) {
+      pushToast({
+        tone: "error",
+        title: "Lưu nhãn xác thực thất bại",
+        description: err instanceof Error ? err.message : "Cần quyền quản trị SOC.",
+      });
+    }
+  }
+
+  async function handleManualBlockIp(ip: string, reason: string) {
+    try {
+      await blockIpApi(gatewayUrl, { client_ip: ip, reason }, socAuth);
+      setBlockedIps(await fetchBlockedIps(gatewayUrl, socAuth));
+      fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+      pushToast({
+        tone: "warning",
+        title: `Đã cô lập IP ${ip}`,
+        description: "Mọi request từ IP này sẽ bị chặn 403 IP_BLOCKED.",
+      });
+    } catch (err: unknown) {
+      pushToast({
+        tone: "error",
+        title: "Cô lập IP thất bại",
+        description: err instanceof Error ? err.message : "Cần quyền quản trị SOC.",
+      });
+    }
+  }
+
+  async function executePendingConfirm() {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      if (pendingConfirm.kind === "revoke_jwt" && pendingConfirm.ev.jti) {
+        const ev = pendingConfirm.ev;
+        await revokeTokenApi(
+          gatewayUrl,
+          {
+            jti: ev.jti!,
+            user_email: ev.user_email,
+            user_role: ev.user_role,
+            reason: `SOC thu hồi từ Event #${ev.id} (${ev.predicted_class}, risk=${ev.risk_score})`,
+          },
+          socAuth
+        );
+        setRevokedTokens(await fetchRevokedTokens(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+        pushToast({ tone: "warning", title: "Đã thu hồi phiên JWT thành công" });
+      } else if (pendingConfirm.kind === "block_ip") {
+        const ev = pendingConfirm.ev;
+        await blockIpApi(
+          gatewayUrl,
+          {
+            client_ip: ev.client_ip,
+            reason: `SOC cô lập từ Event #${ev.id} (${ev.predicted_class})`,
+          },
+          socAuth
+        );
+        setBlockedIps(await fetchBlockedIps(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+        pushToast({ tone: "warning", title: `Đã cô lập địa chỉ IP ${ev.client_ip}` });
+      } else if (pendingConfirm.kind === "unblock_ip") {
+        await unblockIpApi(gatewayUrl, pendingConfirm.ip, socAuth);
+        setBlockedIps(await fetchBlockedIps(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+        pushToast({ tone: "success", title: `Đã gỡ cô lập IP ${pendingConfirm.ip}` });
+      } else if (pendingConfirm.kind === "restore_token") {
+        await restoreTokenApi(gatewayUrl, pendingConfirm.jti, socAuth);
+        setRevokedTokens(await fetchRevokedTokens(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+        pushToast({ tone: "success", title: "Đã khôi phục phiên JWT" });
+      }
+      setPendingConfirm(null);
+    } catch (err: unknown) {
+      pushToast({
+        tone: "error",
+        title: "Thao tác bị từ chối",
+        description: err instanceof Error ? err.message : "Kiểm tra lại quyền SOC Admin.",
+      });
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  function handleSaveAdminKey(e: React.FormEvent) {
+    e.preventDefault();
+    const saved = saveSocAdminKey(draftAdminKey);
+    setSocAdminKey(saved);
+    setAdminKeyPopover(false);
+    pushToast({
+      tone: "info",
+      title: saved ? "Đã lưu X-SOC-Admin-Key cho phiên trình duyệt" : "Đã xóa X-SOC-Admin-Key",
     });
-    const list = await fetchRevokedTokens(gatewayUrl);
-    setRevoked(list);
-    fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
   }
 
-  async function handleRestoreToken(jti: string) {
-    await restoreTokenApi(gatewayUrl, jti);
-    const list = await fetchRevokedTokens(gatewayUrl);
-    setRevoked(list);
-    fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
-  }
+  const confirmMeta = pendingConfirm
+    ? pendingConfirm.kind === "revoke_jwt"
+      ? {
+          title: "Xác nhận thu hồi phiên JWT?",
+          description: `Thu hồi ngay token của ${pendingConfirm.ev.user_email || "người dùng này"}. Mọi request tiếp theo dùng JWT này sẽ bị chặn HTTP 401.`,
+          confirmLabel: "Thu hồi ngay",
+          danger: true,
+        }
+      : pendingConfirm.kind === "block_ip"
+      ? {
+          title: `Cô lập địa chỉ IP ${pendingConfirm.ev.client_ip}?`,
+          description: "Toàn bộ lưu lượng từ địa chỉ IP này sẽ bị chặn HTTP 403 IP_BLOCKED ngay tại biên Gateway.",
+          confirmLabel: "Cô lập IP",
+          danger: true,
+        }
+      : pendingConfirm.kind === "unblock_ip"
+      ? {
+          title: `Gỡ cô lập IP ${pendingConfirm.ip}?`,
+          description: "Địa chỉ IP này sẽ được phép gửi request trở lại qua AI Security Gateway.",
+          confirmLabel: "Gỡ cô lập",
+          danger: false,
+        }
+      : {
+          title: "Khôi phục phiên JWT?",
+          description: "Token này sẽ bị xóa khỏi danh sách thu hồi và có thể sử dụng lại cho đến khi hết hạn.",
+          confirmLabel: "Khôi phục",
+          danger: false,
+        }
+    : null;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {loadError && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-center justify-between gap-3">
+        <div role="alert" className="rounded-xl badge-danger px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
           <span>
-            Không thể kết nối tới AI Security Gateway tại <code className="font-mono">{gatewayUrl}</code> ({loadError}).
+            Không thể kết nối tới AI Security Gateway tại <code className="font-mono font-semibold">{gatewayUrl}</code> ({loadError}).
           </span>
           <button
             type="button"
             onClick={() => void loadSnapshot()}
-            className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
+            className="rounded-lg bg-[var(--status-danger)] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
           >
             Thử lại
           </button>
         </div>
       )}
 
-      {/* Trạng thái cụm đa máy (Gateway ↔ EHR Core) */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-4 text-xs">
-          <div className="inline-flex items-center gap-1.5 font-medium text-slate-800">
-            <span className={`h-2.5 w-2.5 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-amber-500"}`} />
-            WebSocket SOC: <span className="font-mono">{wsConnected ? "LIVE" : "RECONNECTING"}</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+      {/* Thanh điều hành hợp nhất (Trạng thái nguy cơ + Hạ tầng + Chính sách) */}
+      <div className="paper-sheet rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          {/* Live Threat Posture 5 phút gần nhất */}
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
+              livePosture.tone === "danger"
+                ? "badge-danger"
+                : livePosture.tone === "warn"
+                ? "badge-warn"
+                : "badge-safe"
+            }`}
+          >
+            {livePosture.tone === "safe" ? (
+              <CheckCircle size={13} weight="bold" aria-hidden="true" />
+            ) : (
+              <ShieldWarning size={13} weight="bold" aria-hidden="true" />
+            )}
+            {livePosture.label}
+          </span>
+
+          <span className="hidden md:block h-4 w-px bg-[var(--border-default)]" aria-hidden="true" />
+
+          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
             <span
-              className={`h-2.5 w-2.5 rounded-full ${
-                health?.ehr_reachable ? "bg-emerald-500" : "bg-rose-500"
-              }`}
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: wsConnected ? "var(--status-safe)" : "var(--status-warn)" }}
             />
-            EHR Core (<code className="font-mono">{health?.ehr_core_url || "..."}</code>):{" "}
-            <span className="font-mono">{health?.ehr_reachable ? "CONNECTED" : "OFFLINE"}</span>
-          </div>
-          <div className="text-slate-600">
-            Engine: <code className="font-mono text-slate-800">{health?.model_engine || "..."}</code>
-          </div>
-          <div className="text-slate-600">
-            DB:{" "}
-            <code className="font-mono font-semibold text-teal-800 uppercase">
-              EHR:{health?.ehr_info?.database_backend || "?"} / SOC:{health?.database_backend || "?"}
-            </code>
-          </div>
+            <span className="font-mono font-medium">WS {wsConnected ? "LIVE" : "…"}</span>
+            <span className="text-[var(--border-strong)]">·</span>
+            <span className="font-mono">EHR {health?.ehr_reachable ? "OK" : "OFF"}</span>
+            <span className="text-[var(--border-strong)]">·</span>
+            <span className="font-mono uppercase text-[var(--accent-brand-text)] font-semibold">
+              {health?.database_backend || "?"}
+            </span>
+          </span>
+
+          {auditStatus && (
+            <>
+              <span className="hidden md:block h-4 w-px bg-[var(--border-default)]" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => onTabChange("reports")}
+                title="Bấm để xem chi tiết kiểm chứng chuỗi băm SHA-256"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                  auditStatus.valid ? "badge-safe" : "badge-danger"
+                }`}
+              >
+                {auditStatus.valid ? (
+                  <Fingerprint size={13} weight="bold" aria-hidden="true" />
+                ) : (
+                  <WarningOctagon size={13} weight="bold" aria-hidden="true" />
+                )}
+                {auditStatus.valid ? "SHA-256" : "TAMPER!"}
+              </button>
+            </>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Công tắc MONITOR ↔ ENFORCE */}
+          <div
+            role="group"
+            aria-label="Chế độ phòng thủ AI Gateway"
+            className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-default)]"
+          >
+            {(["MONITOR", "ENFORCE"] as const).map((m) => {
+              const active = policy?.mode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={savingPolicy}
+                  onClick={() => void handleUpdatePolicy({ mode: m })}
+                  className={`relative inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    active ? "text-white" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="defense-mode-pill"
+                      transition={{ type: "spring", stiffness: 460, damping: 35 }}
+                      className="absolute inset-0 rounded-md"
+                      style={{
+                        backgroundColor: m === "ENFORCE" ? "var(--accent-brand)" : "var(--status-warn)",
+                      }}
+                    />
+                  )}
+                  {m === "MONITOR" ? (
+                    <Pulse size={12} weight="bold" className="relative z-10" aria-hidden="true" />
+                  ) : (
+                    <ShieldCheck size={12} weight="bold" className="relative z-10" aria-hidden="true" />
+                  )}
+                  <span className="relative z-10">{m}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Nút mở Ngăn kéo chỉnh ngưỡng 50 / 75 / 90 */}
+          <button
+            type="button"
+            onClick={() => setPolicyDrawerOpen(true)}
+            title="Chỉnh ngưỡng Cảnh báo / Chặn / Thu hồi JWT"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-mono font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer tabular-nums whitespace-nowrap"
+          >
+            <SlidersHorizontal size={13} weight="bold" className="text-[var(--accent-brand)]" aria-hidden="true" />
+            <span>
+              {policy ? `${policy.alert_threshold}/${policy.block_threshold}/${policy.auto_revoke_threshold}` : "Ngưỡng"}
+            </span>
+          </button>
+
+          {/* Khóa SOC Auth */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setDraftAdminKey(socAdminKey);
+                setAdminKeyPopover((v) => !v);
+              }}
+              aria-label="Cấu hình khóa quản trị SOC"
+              title="Nhập X-SOC-Admin-Key khi bật SOC_AUTH_REQUIRED=true"
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                socAdminKey || adminBearerToken
+                  ? "badge-brand"
+                  : health?.soc_auth_required
+                  ? "badge-warn"
+                  : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {socAdminKey || adminBearerToken ? <Lock size={13} weight="fill" /> : <Key size={13} weight="duotone" />}
+              <span className="hidden sm:inline">{socAdminKey ? "Key" : adminBearerToken ? "Admin" : "Auth"}</span>
+            </button>
+
+            <AnimatePresence>
+              {adminKeyPopover && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  className="absolute right-0 mt-2 w-72 surface-card rounded-xl p-3.5 z-40 space-y-2.5"
+                  style={{ boxShadow: "var(--shadow-modal)" }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      Khóa Quản trị SOC Control Plane
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAdminKeyPopover(false)}
+                      aria-label="Đóng"
+                      className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <X size={13} weight="bold" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                    {health?.soc_auth_required
+                      ? "Gateway đang bật SOC_AUTH_REQUIRED=true. Nhập X-SOC-Admin-Key hoặc đăng nhập ADMIN."
+                      : "Tùy chọn đính kèm X-SOC-Admin-Key (lưu tạm theo phiên trình duyệt)."}
+                  </p>
+                  <form onSubmit={handleSaveAdminKey} className="space-y-2">
+                    <input
+                      type="password"
+                      value={draftAdminKey}
+                      onChange={(e) => setDraftAdminKey(e.target.value)}
+                      placeholder="Nhập X-SOC-Admin-Key…"
+                      className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
+                      >
+                        Lưu phiên
+                      </button>
+                    </div>
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
           <button
             type="button"
             onClick={() => void loadSnapshot()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            aria-label="Làm mới dữ liệu SOC"
+            title="Làm mới dữ liệu"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
           >
-            <ArrowClockwise size={14} />
-            Làm mới
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleClearLogs()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 cursor-pointer"
-          >
-            <Trash size={14} />
-            Xóa log demo
+            <ArrowClockwise size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* 4 KPI vận hành */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Tổng lưu lượng API</div>
-          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{stats?.total_requests ?? 0}</div>
-          <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            Độ trễ TB: {stats?.avg_latency_ms ?? 0} ms
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Cảnh báo bất thường AI</div>
-          <div className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">{stats?.total_alerts ?? 0}</div>
-          <div className="text-xs text-slate-500 mt-1">BOLA / BFLA / BOPLA / Nội gián</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Request bị chặn inline</div>
-          <div className="text-2xl font-bold text-rose-700 mt-1 tabular-nums">{stats?.total_blocked ?? 0}</div>
-          <div className="text-xs text-slate-500 mt-1">Chặn tại Gateway trước EHR</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Phiên JWT bị thu hồi</div>
-          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{stats?.revoked_tokens ?? 0}</div>
-          <div className="text-xs text-slate-500 mt-1">Tự động (AI) & thủ công (SOC)</div>
-        </div>
-      </div>
-
-      {/* Điều khiển chế độ bảo vệ & Lab Config */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-semibold text-slate-900">Chế độ phòng thủ AI Gateway</div>
-            <div className="text-xs text-slate-600 mt-0.5">
-              Ngưỡng: Cảnh báo ≥ {policy?.alert_threshold ?? 50} · Chặn ≥ {policy?.block_threshold ?? 75} · Thu hồi JWT ≥{" "}
-              {policy?.auto_revoke_threshold ?? 90}
-            </div>
-          </div>
-          <div className="inline-flex rounded-lg border border-slate-200 p-1 bg-slate-50">
-            <button
-              type="button"
-              onClick={() => void toggleSecurityMode("MONITOR")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                policy?.mode === "MONITOR"
-                  ? "bg-amber-600 text-white shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <Pulse size={15} weight="bold" />
-              MONITOR
-            </button>
-            <button
-              type="button"
-              onClick={() => void toggleSecurityMode("ENFORCE")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                policy?.mode === "ENFORCE"
-                  ? "bg-teal-700 text-white shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <ShieldCheck size={15} weight="bold" />
-              ACTIVE DEFENSE
-            </button>
-          </div>
-        </div>
-
-        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-sm font-semibold text-slate-900 mb-2">
-            Công tắc lỗ hổng thực nghiệm trên EHR Core (để đối chứng trước/sau AI)
-          </div>
-          {labConfig ? (
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  ["vuln_bola_records", "Lỗi BOLA (bỏ check chủ sở hữu)"],
-                  ["vuln_bfla_endpoints", "Lỗi BFLA (bỏ check quyền hàm)"],
-                  ["vuln_bopla_mass_assignment", "Lỗi BOPLA (Mass Assignment)"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => void toggleLabFlag(key)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition ${
-                    labConfig[key]
-                      ? "border-rose-300 bg-rose-50 text-rose-800"
-                      : "border-emerald-300 bg-emerald-50 text-emerald-800"
-                  }`}
-                >
-                  {labConfig[key] ? <ShieldSlash size={14} weight="bold" /> : <CheckCircle size={14} weight="bold" />}
-                  {label}: {labConfig[key] ? "BẬT LỖI" : "ĐÃ VÁ"}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="text-xs text-slate-500">EHR Core chưa kết nối nên không đọc được Lab Config.</div>
+      {/* Nội dung phân khu theo Sidebar */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={activeTab}
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {activeTab === "live" && (
+            <LiveFeedTab
+              gatewayUrl={gatewayUrl}
+              socAuth={socAuth}
+              stats={stats}
+              events={events}
+              selectedEvent={selectedEvent}
+              freshEventIds={freshEventIds}
+              filters={filters}
+              loadingEvents={loadingEvents}
+              streamPaused={streamPaused}
+              pausedBufferedCount={pausedBuffer.length}
+              onSelectEvent={setSelectedEvent}
+              onApplyFilters={(next) => void handleApplyFilters(next)}
+              onToggleStreamPause={handleToggleStreamPause}
+              onRequestRevokeJwt={(ev) => setPendingConfirm({ kind: "revoke_jwt", ev })}
+              onRequestBlockIp={(ev) => setPendingConfirm({ kind: "block_ip", ev })}
+              onSubmitFeedback={handleSubmitFeedback}
+            />
           )}
-        </div>
-      </div>
 
-      {/* Live Feed + Event Inspector */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Dòng sự kiện API & Cảnh báo AI thời gian thực ({events.length})
-            </h3>
-            <span className="text-xs text-slate-500">Hứng mọi traffic từ Web, curl, Postman, Burp & Máy 3 LAN</span>
-          </div>
+          {activeTab === "sessions" && (
+            <ActiveSessionsTab
+              activeSessions={activeSessions}
+              blockedIps={blockedIps}
+              revokedTokens={revokedTokens}
+              onRefresh={() => {
+                fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
+                fetchBlockedIps(gatewayUrl, socAuth).then(setBlockedIps).catch(() => {});
+                fetchRevokedTokens(gatewayUrl, socAuth).then(setRevokedTokens).catch(() => {});
+              }}
+              onManualBlockIp={handleManualBlockIp}
+              onRequestUnblockIp={(ip) => setPendingConfirm({ kind: "unblock_ip", ip })}
+              onRequestRestoreToken={(jti) => setPendingConfirm({ kind: "restore_token", jti })}
+            />
+          )}
 
-          <div className="overflow-x-auto max-h-[500px] overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600">
-                <tr>
-                  <th className="py-2.5 px-3 font-semibold">IP nguồn</th>
-                  <th className="py-2.5 px-3 font-semibold">Người dùng</th>
-                  <th className="py-2.5 px-3 font-semibold">Endpoint</th>
-                  <th className="py-2.5 px-3 font-semibold">Phân loại AI</th>
-                  <th className="py-2.5 px-3 font-semibold">Risk</th>
-                  <th className="py-2.5 px-3 font-semibold">Quyết định</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {events.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
-                      Chưa có sự kiện nào. Hãy đăng nhập ở tab Cổng Hồ sơ Y tế hoặc chạy{" "}
-                      <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">attack-lab/run_scenarios.py</code>.
-                    </td>
-                  </tr>
-                ) : (
-                  events.map((ev) => (
-                    <tr
-                      key={ev.id}
-                      onClick={() => setSelectedEvent(ev)}
-                      className={`cursor-pointer transition ${
-                        selectedEvent?.id === ev.id ? "bg-teal-50/70" : "hover:bg-slate-50"
-                      }`}
-                    >
-                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">{ev.client_ip}</td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-medium text-slate-900 truncate max-w-[140px]">
-                          {ev.user_email || "Chưa đăng nhập"}
-                        </div>
-                        <div className="text-[11px] font-mono text-slate-500">{ev.user_role}</div>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-800">
-                        <span className="font-semibold">{ev.method}</span> {ev.path}
-                        <span className="ml-1.5 text-[11px] text-slate-500">({ev.status_code})</span>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${classBadge(ev.predicted_class)}`}>
-                          {ev.predicted_class}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-semibold tabular-nums">
-                        <span
-                          className={
-                            ev.risk_score >= 75
-                              ? "text-rose-700"
-                              : ev.risk_score >= 50
-                              ? "text-amber-700"
-                              : "text-emerald-700"
-                          }
-                        >
-                          {ev.risk_score.toFixed(1)}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${decisionBadge(ev.decision)}`}>
-                          {ev.decision}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Chi tiết giải thích AI + 18 đặc trưng */}
-        <div className="xl:col-span-4 space-y-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <div className="flex items-center gap-2">
-                <WarningOctagon size={18} weight="duotone" className="text-teal-700" />
-                <h3 className="text-sm font-semibold text-slate-900">Giải thích AI & 18 đặc trưng</h3>
-              </div>
-              {selectedEvent && (
-                <span className="text-xs font-mono text-slate-500">Event #{selectedEvent.id}</span>
-              )}
-            </div>
-
-            {selectedEvent ? (
-              <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg p-2.5 border border-slate-200">
-                  <div>
-                    <div className="text-slate-500">Điểm rủi ro</div>
-                    <div className="text-base font-bold font-mono text-slate-900 tabular-nums">
-                      {selectedEvent.risk_score.toFixed(1)} / 100
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">Độ trễ Gateway</div>
-                    <div className="text-base font-bold font-mono text-slate-900 tabular-nums">
-                      {selectedEvent.latency_ms} ms
-                    </div>
-                  </div>
+          {activeTab === "analytics" && (
+            <Suspense
+              fallback={
+                <div className="surface-card rounded-xl p-8 space-y-3 animate-pulse">
+                  <div className="h-4 w-1/3 rounded bg-[var(--bg-subtle)]" />
+                  <div className="h-40 rounded bg-[var(--bg-subtle)]" />
                 </div>
+              }
+            >
+              <MlAnalyticsTab
+                gatewayUrl={gatewayUrl}
+                socAuth={socAuth}
+                onModelReloaded={() => {
+                  fetchGatewayHealth(gatewayUrl).then(setHealth).catch(() => {});
+                }}
+              />
+            </Suspense>
+          )}
 
-                <div>
-                  <div className="font-semibold text-slate-700 mb-1.5">Lý do AI gắn cờ:</div>
-                  <ul className="space-y-1.5">
-                    {selectedEvent.reasons.map((r, idx) => (
-                      <li
-                        key={idx}
-                        className="rounded-md bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-slate-800"
-                      >
-                        {r}
-                      </li>
-                    ))}
-                  </ul>
+          {activeTab === "reports" && (
+            <Suspense
+              fallback={
+                <div className="surface-card rounded-xl p-8 space-y-3 animate-pulse">
+                  <div className="h-4 w-1/3 rounded bg-[var(--bg-subtle)]" />
+                  <div className="h-40 rounded bg-[var(--bg-subtle)]" />
                 </div>
+              }
+            >
+              <ReportsAuditTab
+                gatewayUrl={gatewayUrl}
+                socAuth={socAuth}
+                auditStatus={auditStatus}
+                verifyingAudit={verifyingAudit}
+                onVerifyAudit={() => void runAuditVerify()}
+              />
+            </Suspense>
+          )}
+        </motion.div>
+      </AnimatePresence>
 
-                {selectedEvent.jti && (
-                  <button
-                    type="button"
-                    onClick={() => void handleManualRevoke(selectedEvent)}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
-                  >
-                    <Prohibit size={15} weight="bold" />
-                    Thu hồi phiên JWT này ngay
-                  </button>
-                )}
+      {/* Ngăn kéo chỉnh ngưỡng phòng thủ */}
+      <PolicyDrawer
+        open={policyDrawerOpen}
+        policy={policy}
+        saving={savingPolicy}
+        onClose={() => setPolicyDrawerOpen(false)}
+        onSave={handleUpdatePolicy}
+      />
 
-                <div>
-                  <div className="font-semibold text-slate-700 mb-1.5">Vector 18 đặc trưng hành vi (60s):</div>
-                  <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
-                    {Object.entries(selectedEvent.features).map(([k, v]) => (
-                      <div
-                        key={k}
-                        className="flex items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50/70 px-2 py-1 font-mono text-[11px]"
-                      >
-                        <span className="text-slate-600 truncate" title={k}>
-                          {k}
-                        </span>
-                        <span className="font-semibold text-slate-900 tabular-nums">{String(v)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="text-xs text-slate-500 py-8 text-center">
-                Bấm vào một dòng sự kiện bên trái để xem lý do AI và 18 đặc trưng.
-              </div>
-            )}
-          </div>
-
-          {/* Danh sách JWT bị thu hồi */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
-            <h3 className="text-sm font-semibold text-slate-900">Phiên JWT đang bị thu hồi ({revoked.length})</h3>
-            {revoked.length === 0 ? (
-              <div className="text-xs text-slate-500">Chưa có phiên nào bị thu hồi.</div>
-            ) : (
-              <div className="space-y-2 max-h-48 overflow-y-auto">
-                {revoked.map((item) => (
-                  <div
-                    key={item.jti}
-                    className="rounded-lg border border-rose-200 bg-rose-50/50 p-2.5 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-900">{item.user_email || item.jti.slice(0, 12)}</span>
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
-                        {item.revoked_by}
-                      </span>
-                    </div>
-                    <div className="text-slate-600">{item.reason}</div>
-                    <button
-                      type="button"
-                      onClick={() => void handleRestoreToken(item.jti)}
-                      className="inline-flex items-center gap-1 text-teal-800 font-semibold hover:underline cursor-pointer pt-0.5"
-                    >
-                      <LockSimpleOpen size={13} weight="bold" />
-                      Khôi phục phiên
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      {/* Hộp xác nhận thao tác nguy hiểm */}
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={confirmMeta?.title || ""}
+        description={confirmMeta?.description || ""}
+        confirmLabel={confirmMeta?.confirmLabel}
+        danger={confirmMeta?.danger}
+        busy={confirmBusy}
+        onConfirm={() => void executePendingConfirm()}
+        onCancel={() => !confirmBusy && setPendingConfirm(null)}
+      />
     </div>
   );
 }

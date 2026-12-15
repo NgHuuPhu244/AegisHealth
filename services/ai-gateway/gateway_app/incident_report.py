@@ -39,6 +39,18 @@ OWASP_CATALOG: dict[str, dict[str, str]] = {
         "severity": "CRITICAL",
         "remediation": "Thu hồi ngay JWT bị nghi lộ, cô lập IP nguồn qua `/gateway/blocked-ips`, rà soát lịch sử truy cập của tài khoản đặc quyền (đặc biệt tài khoản ADMIN) và xoay vòng khóa ký JWT.",
     },
+    "JWT_TAMPERING": {
+        "owasp_id": "API2:2023",
+        "title": "Broken Authentication — Giả mạo chữ ký JWT hoặc tấn công alg:none",
+        "severity": "CRITICAL",
+        "remediation": "Cố định danh sách thuật toán ký hợp lệ (`algorithms=['HS256']`), không bao giờ chấp nhận `alg: none`, kiểm tra chặt chữ ký trước khi đọc claims và tự động cô lập IP tái phạm.",
+    },
+    "BRUTE_FORCE_LOGIN": {
+        "owasp_id": "API2:2023",
+        "title": "Broken Authentication — Tấn công dò mật khẩu / Credential Stuffing tại /api/v1/auth/login",
+        "severity": "HIGH",
+        "remediation": "Áp dụng giới hạn tốc độ theo cặp (IP, Email) và theo IP (HTTP 429 + Retry-After), kết hợp khóa tạm thời, MFA cho tài khoản Bác sĩ/Quản trị và cảnh báo SOC tức thì.",
+    },
 }
 
 
@@ -152,24 +164,51 @@ def build_incident_report(
     llm_summary: str | None = None
 
     if use_llm and alerts:
+        from pathlib import Path
+        import httpx
+        from dotenv import load_dotenv
+
+        env_file = Path(__file__).resolve().parents[3] / ".env"
+        if env_file.exists():
+            load_dotenv(env_file, override=True)
+
         api_key = os.getenv("GEMINI_API_KEY", "").strip()
         if api_key:
-            try:
-                from google import genai  # type: ignore
-
-                client = genai.Client(api_key=api_key)
-                prompt = (
-                    "Bạn là chuyên gia SOC bệnh viện. Dựa trên báo cáo sự cố API dưới đây, hãy viết 1 đoạn tóm tắt điều hành "
-                    "(tối đa 5 câu tiếng Việt, súc tích, không bịa thêm dữ liệu) nêu rõ rủi ro rò rỉ bệnh án và hành động ưu tiên:\n\n"
-                    + markdown_report
-                )
-                resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-                if getattr(resp, "text", None):
-                    llm_summary = str(resp.text).strip()
-                    llm_enhanced = True
-                    markdown_report = f"{markdown_report}\n\n## 4. Tóm tắt điều hành (Gemini AI)\n{llm_summary}"
-            except Exception:
-                llm_enhanced = False
+            preferred = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+            prompt = (
+                "Bạn là chuyên gia SOC bệnh viện. Dựa trên báo cáo sự cố API dưới đây, hãy viết 1 đoạn tóm tắt điều hành "
+                "(tối đa 5 câu tiếng Việt, súc tích, không bịa thêm dữ liệu) nêu rõ rủi ro rò rỉ bệnh án và hành động ưu tiên:\n\n"
+                + markdown_report
+            )
+            for model_name in dict.fromkeys(
+                [preferred, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+            ):
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                    resp = httpx.post(
+                        url,
+                        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                        json={"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+                        timeout=14.0,
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        text = (
+                            data.get("candidates", [{}])[0]
+                            .get("content", {})
+                            .get("parts", [{}])[0]
+                            .get("text", "")
+                            .strip()
+                        )
+                        if text:
+                            llm_summary = text
+                            llm_enhanced = True
+                            markdown_report = f"{markdown_report}\n\n## 4. Tóm tắt điều hành (Gemini AI · {model_name})\n{llm_summary}"
+                            break
+                    elif resp.status_code in {400, 403}:
+                        break
+                except Exception:
+                    break
 
     return {
         "generated_at": generated_at,

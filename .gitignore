@@ -38,3 +38,5 @@ ml/reports/*.png
 .DS_Store
 Thumbs.db
 *.log
+*.jsonl
+services/ai-gateway/logs/

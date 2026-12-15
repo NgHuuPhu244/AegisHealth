@@ -73,6 +73,8 @@ def ensure_soc_schema_migrations(engine) -> None:
         ("ml_details_json", "ALTER TABLE security_events ADD COLUMN ml_details_json TEXT"),
         ("analyst_label", "ALTER TABLE security_events ADD COLUMN analyst_label VARCHAR(64)"),
         ("analyst_note", "ALTER TABLE security_events ADD COLUMN analyst_note VARCHAR(255)"),
+        ("prev_hash", "ALTER TABLE security_events ADD COLUMN prev_hash VARCHAR(64)"),
+        ("event_hash", "ALTER TABLE security_events ADD COLUMN event_hash VARCHAR(64)"),
     ]
     for col_name, ddl in migrations:
         if col_name not in existing_cols:
