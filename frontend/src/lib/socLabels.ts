@@ -213,9 +213,11 @@ export interface ParsedVitalItem {
   label: string;
   value: string;
   unit?: string;
+  tone?: "normal" | "warn" | "danger";
+  statusLabel?: string;
 }
 
-/** Tách chuỗi chỉ số sinh hiệu (vd "HA 138/86 mmHg | Mạch 76 l/p | SpO2 98%") thành các thẻ lâm sàng dễ quét. */
+/** Tách chuỗi chỉ số sinh hiệu (vd "HA 138/86 mmHg | Mạch 76 l/p | SpO2 98%") thành các thẻ lâm sàng kèm cờ cảnh báo y khoa. */
 export function parseVitalsSummary(raw: string): ParsedVitalItem[] {
   if (!raw || !raw.trim()) return [];
   const parts = raw
@@ -229,20 +231,90 @@ export function parseVitalsSummary(raw: string): ParsedVitalItem[] {
 
   return parts.map((segment) => {
     const clean = segment.replace(/^[-•]\s*/, "");
-    const bp = clean.match(/^(?:HA|Huyết áp)[:\s]+([\d/]+)\s*(.*)$/i);
-    if (bp) return { label: "Huyết áp", value: bp[1], unit: bp[2] || "mmHg" };
+    const bp = clean.match(/^(?:HA|Huyết áp)[:\s]+(\d{2,3})\/(\d{2,3})\s*(.*)$/i);
+    if (bp) {
+      const sys = Number(bp[1]);
+      const dia = Number(bp[2]);
+      let tone: ParsedVitalItem["tone"] = "normal";
+      let statusLabel: string | undefined;
+      if (sys >= 140 || dia >= 90) {
+        tone = "danger";
+        statusLabel = "Tăng HA";
+      } else if (sys >= 130 || dia >= 85) {
+        tone = "warn";
+        statusLabel = "Tiền tăng HA";
+      } else if (sys < 90 || dia < 60) {
+        tone = "warn";
+        statusLabel = "Hạ HA";
+      }
+      return { label: "Huyết áp", value: `${bp[1]}/${bp[2]}`, unit: bp[3] || "mmHg", tone, statusLabel };
+    }
 
     const hr = clean.match(/^(?:Mạch|Nhịp tim|HR)[:\s]+([\d.]+)\s*(.*)$/i);
-    if (hr) return { label: "Nhịp tim", value: hr[1], unit: hr[2] || "l/p" };
+    if (hr) {
+      const n = Number(hr[1]);
+      let tone: ParsedVitalItem["tone"] = "normal";
+      let statusLabel: string | undefined;
+      if (n > 110 || n < 50) {
+        tone = "danger";
+        statusLabel = n > 110 ? "Nhịp nhanh" : "Nhịp chậm";
+      } else if (n > 100 || n < 60) {
+        tone = "warn";
+        statusLabel = n > 100 ? "Hơi nhanh" : "Hơi chậm";
+      }
+      return { label: "Nhịp tim", value: hr[1], unit: hr[2] || "l/p", tone, statusLabel };
+    }
 
-    const spo2 = clean.match(/^(?:SpO2|SpO₂)[:\s]+([\d.]+%?)\s*(.*)$/i);
-    if (spo2) return { label: "SpO₂", value: spo2[1], unit: spo2[2] || undefined };
+    const spo2 = clean.match(/^(?:SpO2|SpO₂)[:\s]+([\d.]+)%?\s*(.*)$/i);
+    if (spo2) {
+      const n = Number(spo2[1]);
+      let tone: ParsedVitalItem["tone"] = "normal";
+      let statusLabel: string | undefined;
+      if (n < 92) {
+        tone = "danger";
+        statusLabel = "Thiếu oxy";
+      } else if (n < 95) {
+        tone = "warn";
+        statusLabel = "Oxy giảm nhẹ";
+      }
+      return { label: "SpO₂", value: `${spo2[1]}%`, unit: spo2[2] || undefined, tone, statusLabel };
+    }
 
     const temp = clean.match(/^(?:Nhiệt độ|Thân nhiệt|T)[:\s]+([\d.]+)\s*(.*)$/i);
-    if (temp) return { label: "Thân nhiệt", value: temp[1], unit: temp[2] || "°C" };
+    if (temp) {
+      const n = Number(temp[1]);
+      let tone: ParsedVitalItem["tone"] = "normal";
+      let statusLabel: string | undefined;
+      if (n >= 38.5) {
+        tone = "danger";
+        statusLabel = "Sốt cao";
+      } else if (n >= 37.6) {
+        tone = "warn";
+        statusLabel = "Sốt nhẹ";
+      }
+      return { label: "Thân nhiệt", value: temp[1], unit: temp[2] || "°C", tone, statusLabel };
+    }
 
     const resp = clean.match(/^(?:Nhịp thở|RR)[:\s]+([\d.]+)\s*(.*)$/i);
-    if (resp) return { label: "Nhịp thở", value: resp[1], unit: resp[2] || "l/p" };
+    if (resp) return { label: "Nhịp thở", value: resp[1], unit: resp[2] || "l/p", tone: "normal" };
+
+    const bmi = clean.match(/^BMI[:\s]+([\d.]+)\s*(.*)$/i);
+    if (bmi) {
+      const n = Number(bmi[1]);
+      let tone: ParsedVitalItem["tone"] = "normal";
+      let statusLabel: string | undefined;
+      if (n >= 25) {
+        tone = "danger";
+        statusLabel = "Béo phì";
+      } else if (n >= 23) {
+        tone = "warn";
+        statusLabel = "Thừa cân";
+      } else if (n < 18.5) {
+        tone = "warn";
+        statusLabel = "Thiếu cân";
+      }
+      return { label: "BMI", value: bmi[1], unit: bmi[2] || "kg/m²", tone, statusLabel };
+    }
 
     const colonIdx = clean.indexOf(":");
     if (colonIdx > 0 && colonIdx < 24) {

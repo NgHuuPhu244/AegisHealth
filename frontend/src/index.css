@@ -161,8 +161,22 @@
   color: var(--text-muted);
 }
 
-.aegis-input:focus {
+.aegis-input:focus,
+.aegis-input:focus-visible {
+  outline: none;
   border-color: var(--accent-brand);
+  box-shadow: 0 0 0 3px var(--accent-brand-soft);
+}
+
+.no-spinner::-webkit-outer-spin-button,
+.no-spinner::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.no-spinner[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 .badge-safe {

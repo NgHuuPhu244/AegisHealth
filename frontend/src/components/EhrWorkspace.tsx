@@ -26,6 +26,13 @@ import {
   fetchRecordsApi,
   patchRecordApi,
 } from "../lib/api";
+import {
+  DEFAULT_VITALS_FORM,
+  parseSoapNote,
+  parseVitalsToForm,
+  serializeVitalsFromForm,
+  type StructuredVitals,
+} from "../lib/clinicalData";
 import { parseVitalsSummary } from "../lib/socLabels";
 import type {
   ExportRecordsResponse,
@@ -35,6 +42,8 @@ import type {
   PrescriptionItem,
   UserSummary,
 } from "../types";
+import { CreatePrescriptionModal } from "./ehr/CreatePrescriptionModal";
+import { CreateRecordModal } from "./ehr/CreateRecordModal";
 import { useToast } from "./ui/ToastProvider";
 
 export type EhrSubView = "records" | "patients";
@@ -66,9 +75,9 @@ export function EhrWorkspace({
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
-  // Chỉnh sửa sinh hiệu / ghi chú thật (PATCH /api/v1/records/{id})
+  // Chỉnh sửa sinh hiệu cấu trúc / ghi chú thật (PATCH /api/v1/records/{id})
   const [editingRecord, setEditingRecord] = useState(false);
-  const [draftVitals, setDraftVitals] = useState("");
+  const [draftVitalsForm, setDraftVitalsForm] = useState<StructuredVitals>(DEFAULT_VITALS_FORM);
   const [draftNotes, setDraftNotes] = useState("");
   const [draftDiagnosis, setDraftDiagnosis] = useState("");
   const [savingRecord, setSavingRecord] = useState(false);
@@ -77,21 +86,14 @@ export function EhrWorkspace({
   const [labResults, setLabResults] = useState<LabResultItem[]>([]);
   const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>([]);
 
-  // Modal Tạo bệnh án mới (POST /api/v1/records)
+  // Modal Tạo bệnh án chuẩn EMR (POST /api/v1/records)
   const [newRecModalOpen, setNewRecModalOpen] = useState(false);
   const [newRecPatientId, setNewRecPatientId] = useState<number>(1);
-  const [newRecIcd10, setNewRecIcd10] = useState("");
-  const [newRecDiagnosis, setNewRecDiagnosis] = useState("");
-  const [newRecVitals, setNewRecVitals] = useState("HA 120/80 mmHg | Mạch 72 l/p | SpO2 99%");
-  const [newRecNotes, setNewRecNotes] = useState("");
   const [savingNewRec, setSavingNewRec] = useState(false);
 
-  // Modal Kê đơn thuốc (POST /api/v1/prescriptions)
+  // Modal Kê đơn thuốc điện tử (POST /api/v1/prescriptions)
   const [rxModalOpen, setRxModalOpen] = useState(false);
   const [rxPatientId, setRxPatientId] = useState<number>(1);
-  const [rxMed, setRxMed] = useState("");
-  const [rxDosage, setRxDosage] = useState("");
-  const [rxInstructions, setRxInstructions] = useState("");
   const [savingRx, setSavingRx] = useState(false);
 
   // Modal Xuất hồ sơ toàn viện (GET /api/v1/admin/export-records)
@@ -220,6 +222,11 @@ export function EhrWorkspace({
     [selectedRecord, labResults]
   );
 
+  const selectedSoapBlocks = useMemo(
+    () => (selectedRecord ? parseSoapNote(selectedRecord.clinical_notes) : null),
+    [selectedRecord]
+  );
+
   const restrictedCount = useMemo(
     () => records.filter((r) => r.sensitivity_level === "RESTRICTED").length,
     [records]
@@ -231,7 +238,7 @@ export function EhrWorkspace({
 
   function startEditRecord() {
     if (!selectedRecord) return;
-    setDraftVitals(selectedRecord.vitals_summary);
+    setDraftVitalsForm(parseVitalsToForm(selectedRecord.vitals_summary));
     setDraftNotes(selectedRecord.clinical_notes);
     setDraftDiagnosis(selectedRecord.diagnosis);
     setEditingRecord(true);
@@ -243,7 +250,7 @@ export function EhrWorkspace({
     setSavingRecord(true);
     try {
       const payload: { vitals_summary: string; clinical_notes: string; diagnosis?: string } = {
-        vitals_summary: draftVitals.trim(),
+        vitals_summary: serializeVitalsFromForm(draftVitalsForm),
         clinical_notes: draftNotes.trim(),
       };
       if (user?.role === "DOCTOR" || user?.role === "ADMIN") {
@@ -268,29 +275,32 @@ export function EhrWorkspace({
     }
   }
 
-  async function handleCreateRecord(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCreateRecordSubmit(
+    payload: {
+      patient_id: number;
+      icd10_code: string;
+      diagnosis: string;
+      vitals_summary: string;
+      clinical_notes: string;
+    },
+    openPrescriptionAfter: boolean
+  ) {
     if (!token) return;
     setSavingNewRec(true);
     try {
-      const created = await createRecordApi(gatewayUrl, token, {
-        patient_id: newRecPatientId,
-        icd10_code: newRecIcd10.trim().toUpperCase(),
-        diagnosis: newRecDiagnosis.trim(),
-        vitals_summary: newRecVitals.trim(),
-        clinical_notes: newRecNotes.trim(),
-      });
+      const created = await createRecordApi(gatewayUrl, token, payload);
       setRecords((prev) => [created, ...prev]);
       setSelectedRecordId(created.id);
       setNewRecModalOpen(false);
-      setNewRecIcd10("");
-      setNewRecDiagnosis("");
-      setNewRecNotes("");
       pushToast({
         tone: "success",
-        title: `Đã tạo hồ sơ bệnh án #${created.id}`,
-        description: `${created.patient_code} · ${created.patient_name}`,
+        title: `Đã lưu hồ sơ bệnh án #${created.id}`,
+        description: `${created.patient_code} · ${created.patient_name} (${created.icd10_code})`,
       });
+      if (openPrescriptionAfter) {
+        setRxPatientId(created.patient_id);
+        setRxModalOpen(true);
+      }
     } catch (err: unknown) {
       pushToast({
         tone: "error",
@@ -302,25 +312,21 @@ export function EhrWorkspace({
     }
   }
 
-  async function handleCreatePrescription(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCreatePrescriptionSubmit(payload: {
+    patient_id: number;
+    medication_name: string;
+    dosage: string;
+    instructions: string;
+  }) {
     if (!token) return;
     setSavingRx(true);
     try {
-      const created = await createPrescriptionApi(gatewayUrl, token, {
-        patient_id: rxPatientId,
-        medication_name: rxMed.trim(),
-        dosage: rxDosage.trim(),
-        instructions: rxInstructions.trim(),
-      });
+      const created = await createPrescriptionApi(gatewayUrl, token, payload);
       setPrescriptions((prev) => [created, ...prev]);
       setRxModalOpen(false);
-      setRxMed("");
-      setRxDosage("");
-      setRxInstructions("");
       pushToast({
         tone: "success",
-        title: `Đã kê đơn thuốc #${created.id}`,
+        title: `Đã ký đơn thuốc #${created.id}`,
         description: `${created.medication_name} · ${created.dosage}`,
       });
     } catch (err: unknown) {
@@ -668,18 +674,85 @@ export function EhrWorkspace({
                           />
                         </div>
                       )}
-                      <div className="space-y-1">
-                        <label htmlFor="edit-vitals" className="block text-xs font-semibold text-[var(--text-primary)]">
-                          Chỉ số sinh hiệu
-                        </label>
-                        <input
-                          id="edit-vitals"
-                          type="text"
-                          value={draftVitals}
-                          onChange={(e) => setDraftVitals(e.target.value)}
-                          required
-                          className="w-full rounded-lg aegis-input px-3 py-2 text-xs font-mono"
-                        />
+                      <div className="space-y-2">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          Chỉ số sinh hiệu (nhập theo từng thông số)
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          <div className="space-y-1">
+                            <label htmlFor="edit-sys" className="block text-[10px] font-medium text-[var(--text-muted)]">
+                              HA tâm thu (mmHg)
+                            </label>
+                            <input
+                              id="edit-sys"
+                              type="number"
+                              value={draftVitalsForm.systolic}
+                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, systolic: e.target.value }))}
+                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label htmlFor="edit-dia" className="block text-[10px] font-medium text-[var(--text-muted)]">
+                              HA tâm trương (mmHg)
+                            </label>
+                            <input
+                              id="edit-dia"
+                              type="number"
+                              value={draftVitalsForm.diastolic}
+                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, diastolic: e.target.value }))}
+                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label htmlFor="edit-hr" className="block text-[10px] font-medium text-[var(--text-muted)]">
+                              Nhịp tim (l/p)
+                            </label>
+                            <input
+                              id="edit-hr"
+                              type="number"
+                              value={draftVitalsForm.heartRate}
+                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, heartRate: e.target.value }))}
+                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label htmlFor="edit-spo2" className="block text-[10px] font-medium text-[var(--text-muted)]">
+                              SpO₂ (%)
+                            </label>
+                            <input
+                              id="edit-spo2"
+                              type="number"
+                              value={draftVitalsForm.spo2}
+                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, spo2: e.target.value }))}
+                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label htmlFor="edit-temp" className="block text-[10px] font-medium text-[var(--text-muted)]">
+                              Thân nhiệt (°C)
+                            </label>
+                            <input
+                              id="edit-temp"
+                              type="number"
+                              step="0.1"
+                              value={draftVitalsForm.temp}
+                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, temp: e.target.value }))}
+                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label htmlFor="edit-rr" className="block text-[10px] font-medium text-[var(--text-muted)]">
+                              Nhịp thở (l/p)
+                            </label>
+                            <input
+                              id="edit-rr"
+                              type="number"
+                              value={draftVitalsForm.respRate}
+                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, respRate: e.target.value }))}
+                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
+                            />
+                          </div>
+                        </div>
                       </div>
                       <div className="space-y-1">
                         <label htmlFor="edit-notes" className="block text-xs font-semibold text-[var(--text-primary)]">
@@ -724,7 +797,7 @@ export function EhrWorkspace({
                         </div>
                       </div>
 
-                      {/* Thẻ sinh hiệu trực quan đã phân tách */}
+                      {/* Thẻ sinh hiệu trực quan kèm cờ cảnh báo y khoa */}
                       <div className="space-y-2">
                         <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                           <Heartbeat size={14} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
@@ -732,9 +805,24 @@ export function EhrWorkspace({
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                           {selectedVitals.map((v, idx) => (
-                            <div key={idx} className="surface-subtle rounded-lg px-3 py-2.5">
-                              <div className="text-[11px] text-[var(--text-muted)]">{v.label}</div>
-                              <div className="mt-0.5 flex items-baseline gap-1 font-mono">
+                            <div key={idx} className="surface-subtle rounded-lg px-3 py-2.5 space-y-0.5">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-[11px] text-[var(--text-muted)]">{v.label}</span>
+                                {v.statusLabel && (
+                                  <span
+                                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+                                      v.tone === "danger"
+                                        ? "badge-danger"
+                                        : v.tone === "warn"
+                                        ? "badge-warn"
+                                        : "badge-safe"
+                                    }`}
+                                  >
+                                    {v.statusLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-baseline gap-1 font-mono">
                                 <span className="text-sm font-bold text-[var(--text-primary)] tabular-nums">
                                   {v.value}
                                 </span>
@@ -746,12 +834,41 @@ export function EhrWorkspace({
                       </div>
 
                       <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
                           Diễn tiến &amp; ghi chú lâm sàng
                         </div>
-                        <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                          {selectedRecord.clinical_notes}
-                        </p>
+                        {selectedSoapBlocks ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {selectedSoapBlocks.map((blk, i) => (
+                              <div
+                                key={i}
+                                className={`rounded-lg p-3 text-xs space-y-1 border ${
+                                  blk.tone === "allergy"
+                                    ? "badge-danger"
+                                    : blk.tone === "plan"
+                                    ? "bg-[var(--accent-brand-soft)]/50 border-[var(--accent-brand-border)]"
+                                    : "surface-subtle"
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-neutral">
+                                    {blk.tag}
+                                  </span>
+                                  <span className="font-semibold text-[var(--text-primary)] truncate">
+                                    {blk.title.replace(/^[^\s-]+\s*-\s*/, "")}
+                                  </span>
+                                </div>
+                                <p className="text-[var(--text-secondary)] leading-relaxed whitespace-pre-line">
+                                  {blk.content}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+                            {selectedRecord.clinical_notes}
+                          </p>
+                        )}
                       </div>
 
                       {/* Đơn thuốc lưu thực tế trong CSDL cho bệnh nhân này */}
@@ -881,262 +998,26 @@ export function EhrWorkspace({
         </div>
       )}
 
-      {/* MODAL TẠO BỆNH ÁN MỚI */}
-      <AnimatePresence>
-        {newRecModalOpen && (
-          <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => !savingNewRec && setNewRecModalOpen(false)}
-              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.98, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.98, y: 4 }}
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 w-full max-w-md surface-card rounded-xl p-5 space-y-4 overscroll-contain"
-              style={{ boxShadow: "var(--shadow-modal)" }}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <FileText size={18} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">Tạo hồ sơ bệnh án mới</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => !savingNewRec && setNewRecModalOpen(false)}
-                  aria-label="Đóng"
-                  className="rounded-md p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  <X size={16} weight="bold" aria-hidden="true" />
-                </button>
-              </div>
+      {/* MODAL LẬP HỒ SƠ BỆNH ÁN CHUẨN EMR (2 CỘT, SINH HIỆU SỐ, ICD-10, SOAP) */}
+      <CreateRecordModal
+        open={newRecModalOpen}
+        patients={patients}
+        defaultPatientId={newRecPatientId}
+        doctor={user}
+        saving={savingNewRec}
+        onClose={() => setNewRecModalOpen(false)}
+        onSubmit={handleCreateRecordSubmit}
+      />
 
-              <form onSubmit={handleCreateRecord} className="space-y-3">
-                <div className="space-y-1">
-                  <label htmlFor="rec-patient" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Bệnh nhân
-                  </label>
-                  <select
-                    id="rec-patient"
-                    value={newRecPatientId}
-                    onChange={(e) => setNewRecPatientId(Number(e.target.value))}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                  >
-                    {patients.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.patient_code} — {p.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="space-y-1">
-                    <label htmlFor="rec-icd" className="block text-xs font-semibold text-[var(--text-primary)]">
-                      Mã ICD-10
-                    </label>
-                    <input
-                      id="rec-icd"
-                      type="text"
-                      required
-                      placeholder="VD: I10"
-                      value={newRecIcd10}
-                      onChange={(e) => setNewRecIcd10(e.target.value)}
-                      className="w-full rounded-lg aegis-input px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <div className="col-span-2 space-y-1">
-                    <label htmlFor="rec-diag" className="block text-xs font-semibold text-[var(--text-primary)]">
-                      Chẩn đoán chính
-                    </label>
-                    <input
-                      id="rec-diag"
-                      type="text"
-                      required
-                      placeholder="VD: Tăng huyết áp vô căn…"
-                      value={newRecDiagnosis}
-                      onChange={(e) => setNewRecDiagnosis(e.target.value)}
-                      className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="rec-vitals" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Chỉ số sinh hiệu
-                  </label>
-                  <input
-                    id="rec-vitals"
-                    type="text"
-                    required
-                    value={newRecVitals}
-                    onChange={(e) => setNewRecVitals(e.target.value)}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs font-mono"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="rec-notes" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Ghi chú lâm sàng
-                  </label>
-                  <textarea
-                    id="rec-notes"
-                    rows={3}
-                    required
-                    placeholder="Triệu chứng, tiền sử, hướng điều trị…"
-                    value={newRecNotes}
-                    onChange={(e) => setNewRecNotes(e.target.value)}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                  />
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={savingNewRec}
-                    onClick={() => setNewRecModalOpen(false)}
-                    className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingNewRec}
-                    className="rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer disabled:opacity-50"
-                  >
-                    {savingNewRec ? "Đang tạo…" : "Lưu hồ sơ mới"}
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* MODAL KÊ ĐƠN THUỐC */}
-      <AnimatePresence>
-        {rxModalOpen && (
-          <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => !savingRx && setRxModalOpen(false)}
-              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.98, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.98, y: 4 }}
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 w-full max-w-md surface-card rounded-xl p-5 space-y-4 overscroll-contain"
-              style={{ boxShadow: "var(--shadow-modal)" }}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Pill size={18} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">Kê đơn thuốc điện tử</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => !savingRx && setRxModalOpen(false)}
-                  aria-label="Đóng"
-                  className="rounded-md p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  <X size={16} weight="bold" aria-hidden="true" />
-                </button>
-              </div>
-
-              <form onSubmit={handleCreatePrescription} className="space-y-3">
-                <div className="space-y-1">
-                  <label htmlFor="rx-patient" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Bệnh nhân
-                  </label>
-                  <select
-                    id="rx-patient"
-                    value={rxPatientId}
-                    onChange={(e) => setRxPatientId(Number(e.target.value))}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                  >
-                    {patients.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.patient_code} — {p.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="rx-med" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Tên thuốc &amp; hàm lượng
-                  </label>
-                  <input
-                    id="rx-med"
-                    type="text"
-                    required
-                    placeholder="VD: Amlodipine 5mg…"
-                    value={rxMed}
-                    onChange={(e) => setRxMed(e.target.value)}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="rx-dosage" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Liều dùng
-                  </label>
-                  <input
-                    id="rx-dosage"
-                    type="text"
-                    required
-                    placeholder="VD: 1 viên/ngày…"
-                    value={rxDosage}
-                    onChange={(e) => setRxDosage(e.target.value)}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="rx-inst" className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Hướng dẫn sử dụng
-                  </label>
-                  <textarea
-                    id="rx-inst"
-                    rows={2}
-                    required
-                    placeholder="VD: Uống sau ăn sáng, tái khám sau 14 ngày…"
-                    value={rxInstructions}
-                    onChange={(e) => setRxInstructions(e.target.value)}
-                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                  />
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={savingRx}
-                    onClick={() => setRxModalOpen(false)}
-                    className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingRx}
-                    className="rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-50"
-                  >
-                    {savingRx ? "Đang gửi…" : "Xác nhận kê đơn"}
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* MODAL KÊ ĐƠN THUỐC ĐIỆN TỬ CHUYÊN SÂU */}
+      <CreatePrescriptionModal
+        open={rxModalOpen}
+        patients={patients}
+        defaultPatientId={rxPatientId}
+        saving={savingRx}
+        onClose={() => setRxModalOpen(false)}
+        onSubmit={handleCreatePrescriptionSubmit}
+      />
 
       {/* MODAL XUẤT HỒ SƠ TOÀN VIỆN (ADMIN) */}
       <AnimatePresence>
