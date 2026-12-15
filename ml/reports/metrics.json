@@ -1,8 +1,8 @@
 {
-  "version": "2.0.0",
-  "trained_at": "2026-12-13T18:08:05.218988+00:00",
+  "version": "2.1.0",
+  "trained_at": "2026-12-14T06:43:28.973434+00:00",
   "engine_name": "ml-ensemble-iforest-rf",
-  "split_strategy": "GroupShuffleSplit(session_id, test_size=0.20)",
+  "split_strategy": "GroupShuffleSplit(session_id, test_size=0.20) + 5-Fold GroupKFold CV",
   "dataset": {
     "total_samples": 23343,
     "train_samples": 18660,
@@ -10,6 +10,7 @@
     "total_sessions": 2760,
     "train_sessions": 2208,
     "test_sessions": 552,
+    "feedback_samples_merged": 0,
     "class_distribution": {
       "NORMAL": 12869,
       "INSIDER_ABUSE": 3055,
@@ -26,6 +27,31 @@
     "macro_f1": 0.9993,
     "weighted_f1": 0.9994,
     "roc_auc_ovr_macro": 1.0
+  },
+  "cross_validation_5fold": {
+    "n_splits": 5,
+    "models": {
+      "Random Forest": {
+        "accuracy_mean": 0.9991,
+        "accuracy_std": 0.0002,
+        "macro_f1_mean": 0.9991,
+        "macro_f1_std": 0.0002,
+        "weighted_f1_mean": 0.9991,
+        "weighted_f1_std": 0.0002,
+        "roc_auc_mean": 1.0,
+        "roc_auc_std": 0.0
+      },
+      "HistGradientBoosting": {
+        "accuracy_mean": 0.9991,
+        "accuracy_std": 0.0003,
+        "macro_f1_mean": 0.9991,
+        "macro_f1_std": 0.0003,
+        "weighted_f1_mean": 0.9991,
+        "weighted_f1_std": 0.0003,
+        "roc_auc_mean": 1.0,
+        "roc_auc_std": 0.0
+      }
+    }
   },
   "isolation_forest_binary_roc_auc": 0.9224,
   "zero_day_evaluation": {

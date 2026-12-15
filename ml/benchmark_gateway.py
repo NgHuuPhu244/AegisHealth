@@ -149,16 +149,16 @@ def run_live_benchmark(
         # Lưu policy ban đầu để khôi phục sau khi đo xong
         orig_policy = gw_client.get("/gateway/policy").json()
 
-        # Đăng nhập bác sĩ (normal) & điều dưỡng (attack BFLA)
-        doc_token = ehr_client.post(
-            "/api/v1/auth/login", json={"email": "bs.minh@aegishealth.vn", "password": "Aegis@123"}
+        # Đăng nhập bệnh nhân xem đúng hồ sơ của mình (normal 24/7 không phụ thuộc ca trực) & điều dưỡng (attack BFLA)
+        normal_token = ehr_client.post(
+            "/api/v1/auth/login", json={"email": "bn.an@aegishealth.vn", "password": "Aegis@123"}
         ).json()["access_token"]
         nurse_token = ehr_client.post(
             "/api/v1/auth/login", json={"email": "dd.hoa@aegishealth.vn", "password": "Aegis@123"}
         ).json()["access_token"]
 
-        doc_headers = {"Authorization": f"Bearer {doc_token}", "X-Demo-Hour": "10"}
-        nurse_headers = {"Authorization": f"Bearer {nurse_token}", "X-Demo-Hour": "10"}
+        doc_headers = {"Authorization": f"Bearer {normal_token}"}
+        nurse_headers = {"Authorization": f"Bearer {nurse_token}"}
 
         # Đặt ENFORCE và nâng auto_revoke_threshold tạm lên 99.5 để đo chính xác N request BLOCK (không bị 401 revoke giữa chừng)
         gw_client.patch(

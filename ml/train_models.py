@@ -33,7 +33,7 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
-from sklearn.model_selection import GroupShuffleSplit
+from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler, label_binarize
 
@@ -103,6 +103,68 @@ def _generate_zeroday_eval_samples(seed: int = 999) -> tuple[np.ndarray, list[st
     feature_names = [f["name"] for f in schema["features"]]
     df_zd = pd.DataFrame(rows)
     return df_zd[feature_names].to_numpy(dtype=np.float64), tags
+
+
+def _run_group_kfold_cv(
+    x_all: np.ndarray,
+    y_all: np.ndarray,
+    groups: np.ndarray,
+    classes: list[str],
+    seed: int,
+    n_splits: int = 5,
+) -> dict[str, Any]:
+    """Đánh giá ổn định mô hình bằng 5-Fold GroupKFold theo session_id (báo cáo mean ± std)."""
+    gkf = GroupKFold(n_splits=n_splits)
+    results: dict[str, Any] = {"n_splits": n_splits, "models": {}}
+
+    builders = {
+        "Random Forest": lambda: RandomForestClassifier(
+            n_estimators=100,
+            max_depth=18,
+            min_samples_leaf=2,
+            class_weight="balanced_subsample",
+            random_state=seed,
+            n_jobs=-1,
+        ),
+        "HistGradientBoosting": lambda: HistGradientBoostingClassifier(
+            max_depth=10,
+            learning_rate=0.08,
+            max_iter=120,
+            random_state=seed,
+        ),
+    }
+
+    for model_name, make_clf in builders.items():
+        accs: list[float] = []
+        macro_f1s: list[float] = []
+        weighted_f1s: list[float] = []
+        aucs: list[float] = []
+        for tr_idx, te_idx in gkf.split(x_all, y_all, groups=groups):
+            clf = make_clf()
+            clf.fit(x_all[tr_idx], y_all[tr_idx])
+            pred = clf.predict(x_all[te_idx])
+            proba = clf.predict_proba(x_all[te_idx])
+            clf_classes = list(clf.classes_)
+            order_idx = [clf_classes.index(c) for c in classes]
+            proba_ordered = proba[:, order_idx]
+            y_bin = label_binarize(y_all[te_idx], classes=classes)
+
+            accs.append(float(accuracy_score(y_all[te_idx], pred)))
+            macro_f1s.append(float(f1_score(y_all[te_idx], pred, average="macro", zero_division=0)))
+            weighted_f1s.append(float(f1_score(y_all[te_idx], pred, average="weighted", zero_division=0)))
+            aucs.append(float(roc_auc_score(y_bin, proba_ordered, average="macro", multi_class="ovr")))
+
+        results["models"][model_name] = {
+            "accuracy_mean": round(float(np.mean(accs)), 4),
+            "accuracy_std": round(float(np.std(accs)), 4),
+            "macro_f1_mean": round(float(np.mean(macro_f1s)), 4),
+            "macro_f1_std": round(float(np.std(macro_f1s)), 4),
+            "weighted_f1_mean": round(float(np.mean(weighted_f1s)), 4),
+            "weighted_f1_std": round(float(np.std(weighted_f1s)), 4),
+            "roc_auc_mean": round(float(np.mean(aucs)), 4),
+            "roc_auc_std": round(float(np.std(aucs)), 4),
+        }
+    return results
 
 
 def _calibrate_iforest_scores(iforest: IsolationForest, x_normal_train: np.ndarray) -> tuple[float, float]:
@@ -296,6 +358,7 @@ def train_and_evaluate(
     regenerate_dataset: bool = False,
     include_soc_db: bool = False,
     soc_database_url: str | None = None,
+    run_cv: bool = True,
 ) -> dict[str, Any]:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     feature_names: list[str] = [f["name"] for f in schema["features"]]
@@ -448,12 +511,14 @@ def train_and_evaluate(
     normal_std = np.std(x_train_normal, axis=0)
     normal_std = np.where(normal_std < 1e-4, 1.0, normal_std)
 
+    cv_summary = _run_group_kfold_cv(x_all, y_all, groups, classes, seed=seed, n_splits=5) if run_cv else None
+
     trained_at = datetime.now(timezone.utc).isoformat()
     metrics_payload: dict[str, Any] = {
-        "version": "2.0.0",
+        "version": "2.1.0",
         "trained_at": trained_at,
         "engine_name": "ml-ensemble-iforest-rf",
-        "split_strategy": "GroupShuffleSplit(session_id, test_size=0.20)",
+        "split_strategy": "GroupShuffleSplit(session_id, test_size=0.20) + 5-Fold GroupKFold CV",
         "dataset": {
             "total_samples": int(len(df)),
             "train_samples": int(len(train_idx)),
@@ -465,6 +530,7 @@ def train_and_evaluate(
             "class_distribution": {k: int(v) for k, v in df["label"].value_counts().items()},
         },
         "primary_model": comparison[0],
+        "cross_validation_5fold": cv_summary,
         "isolation_forest_binary_roc_auc": round(iforest_roc_auc, 4),
         "zero_day_evaluation": {
             "threshold": zd_threshold,
@@ -551,6 +617,13 @@ def main() -> None:
         f"Zero-Day Unseen Attacks (Isolation Forest): ROC-AUC={zd['roc_auc']:.4f} | "
         f"DetectionRate={zd['detection_rate'] * 100:.1f}% | Normal-FPR={zd['normal_false_positive_rate'] * 100:.2f}%"
     )
+    cv = metrics.get("cross_validation_5fold")
+    if cv and "models" in cv:
+        rf_cv = cv["models"].get("Random Forest", {})
+        print(
+            f"5-Fold GroupKFold CV (Random Forest): Macro-F1={rf_cv.get('macro_f1_mean', 0):.4f} "
+            f"± {rf_cv.get('macro_f1_std', 0):.4f} | Acc={rf_cv.get('accuracy_mean', 0):.4f} ± {rf_cv.get('accuracy_std', 0):.4f}"
+        )
     print("\nKết quả từng lớp:")
     for cls_name, vals in metrics["per_class_metrics"].items():
         print(

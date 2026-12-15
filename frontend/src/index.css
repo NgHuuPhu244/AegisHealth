@@ -1,17 +1,431 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: light;
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-hover: #f8fafc;
+  --bg-selected: #f0fdfa;
+  --bg-input: #ffffff;
+  --border-default: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-brand: #0f766e;
+  --accent-brand-hover: #115e59;
+  --accent-brand-soft: #f0fdfa;
+  --accent-brand-border: #99f6e4;
+  --accent-brand-text: #115e59;
+  --status-safe: #059669;
+  --status-safe-soft: #ecfdf5;
+  --status-safe-border: #a7f3d0;
+  --status-safe-text: #065f46;
+  --status-warn: #d97706;
+  --status-warn-soft: #fffbeb;
+  --status-warn-border: #fde68a;
+  --status-warn-text: #92400e;
+  --status-danger: #dc2626;
+  --status-danger-soft: #fef2f2;
+  --status-danger-border: #fecaca;
+  --status-danger-text: #991b1b;
+  --status-anomaly: #ea580c;
+  --status-anomaly-soft: #fff7ed;
+  --status-anomaly-border: #fed7aa;
+  --status-anomaly-text: #9a3412;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-modal: 0 20px 40px rgba(15, 23, 42, 0.16);
+  --neu-bg: #eef2f6;
+  --neu-panel-bg: #f1f5f9;
+  --neu-shadow-dark: #cfd8e3;
+  --neu-shadow-light: #ffffff;
+  --neu-inset-dark: #d1dae5;
+  --neu-inset-light: #ffffff;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0b1120;
+  --bg-surface: #111827;
+  --bg-subtle: #1e293b;
+  --bg-hover: #192335;
+  --bg-selected: rgba(20, 184, 166, 0.14);
+  --bg-input: #0f172a;
+  --border-default: #223046;
+  --border-strong: #334155;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-brand: #14b8a6;
+  --accent-brand-hover: #0d9488;
+  --accent-brand-soft: rgba(20, 184, 166, 0.14);
+  --accent-brand-border: rgba(45, 212, 191, 0.35);
+  --accent-brand-text: #5eead4;
+  --status-safe: #10b981;
+  --status-safe-soft: rgba(16, 185, 129, 0.14);
+  --status-safe-border: rgba(52, 211, 153, 0.35);
+  --status-safe-text: #6ee7b7;
+  --status-warn: #f59e0b;
+  --status-warn-soft: rgba(245, 158, 11, 0.15);
+  --status-warn-border: rgba(251, 191, 36, 0.35);
+  --status-warn-text: #fcd34d;
+  --status-danger: #ef4444;
+  --status-danger-soft: rgba(239, 68, 68, 0.16);
+  --status-danger-border: rgba(248, 113, 113, 0.38);
+  --status-danger-text: #fca5a5;
+  --status-anomaly: #f97316;
+  --status-anomaly-soft: rgba(249, 115, 22, 0.16);
+  --status-anomaly-border: rgba(251, 146, 60, 0.38);
+  --status-anomaly-text: #fdba74;
+  --shadow-card: 0 1px 2px rgba(2, 6, 23, 0.45);
+  --shadow-modal: 0 24px 48px rgba(2, 6, 23, 0.65);
+  --neu-bg: #111827;
+  --neu-panel-bg: #141d2e;
+  --neu-shadow-dark: #060a12;
+  --neu-shadow-light: #1f2b40;
+  --neu-inset-dark: #070b14;
+  --neu-inset-light: #1e293b;
+}
+
 @layer base {
-  body {
-    font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #f8fafc;
-    color: #0f172a;
+  html {
+    font-family: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-tap-highlight-color: transparent;
   }
 
-  code, pre, .font-mono {
-    font-family: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    transition: background-color 180ms ease, color 180ms ease;
+    overflow-x: hidden;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--accent-brand);
+    outline-offset: 2px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-card);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.surface-subtle {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.aegis-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  transition: border-color 150ms ease, background-color 180ms ease;
+}
+
+.aegis-input::placeholder {
+  color: var(--text-muted);
+}
+
+.aegis-input:focus,
+.aegis-input:focus-visible {
+  outline: none;
+  border-color: var(--accent-brand);
+  box-shadow: 0 0 0 3px var(--accent-brand-soft);
+}
+
+.no-spinner::-webkit-outer-spin-button,
+.no-spinner::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.no-spinner[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.badge-safe {
+  background-color: var(--status-safe-soft);
+  border: 1px solid var(--status-safe-border);
+  color: var(--status-safe-text);
+}
+
+.badge-warn {
+  background-color: var(--status-warn-soft);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn-text);
+}
+
+.badge-danger {
+  background-color: var(--status-danger-soft);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger-text);
+}
+
+.badge-anomaly {
+  background-color: var(--status-anomaly-soft);
+  border: 1px solid var(--status-anomaly-border);
+  color: var(--status-anomaly-text);
+}
+
+.badge-neutral {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.badge-brand {
+  background-color: var(--accent-brand-soft);
+  border: 1px solid var(--accent-brand-border);
+  color: var(--accent-brand-text);
+}
+
+@keyframes flash-danger {
+  0% {
+    background-color: var(--status-danger-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes flash-warn {
+  0% {
+    background-color: var(--status-warn-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes flash-safe {
+  0% {
+    background-color: var(--status-safe-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.row-flash-danger {
+  animation: flash-danger 1.2s ease-out 1;
+}
+
+.row-flash-warn {
+  animation: flash-warn 1.2s ease-out 1;
+}
+
+.row-flash-safe {
+  animation: flash-safe 0.9s ease-out 1;
+}
+
+/* Vùng thương hiệu đầu Sidebar: Sáng trong suốt hòa nền (Linear-style), Tối hiện ánh chấm halftone tích hợp */
+.sidebar-brand-zone {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+[data-theme="dark"] .sidebar-brand-zone::before {
+  content: "";
+  position: absolute;
+  inset: -6%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 72% 65% at 88% 12%, rgba(248, 250, 252, 0.72) 0%, rgba(45, 212, 191, 0.34) 42%, transparent 74%),
+    radial-gradient(ellipse 52% 55% at 8% 92%, rgba(45, 212, 191, 0.28) 0%, transparent 70%);
+  -webkit-mask-image: radial-gradient(circle, #000 1.25px, transparent 1.45px);
+  mask-image: radial-gradient(circle, #000 1.25px, transparent 1.45px);
+  -webkit-mask-size: 5.5px 5.5px;
+  mask-size: 5.5px 5.5px;
+  opacity: 0.62;
+}
+
+/* Huy hiệu thương hiệu trên tấm trượt trang /login: Sáng thanh thoát hòa nền, Tối có chiều sâu halftone */
+.auth-brand-pill {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--border-default);
+  box-shadow:
+    3px 3px 8px var(--neu-shadow-dark),
+    -3px -3px 8px var(--neu-shadow-light);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+[data-theme="dark"] .auth-brand-pill {
+  background-color: #090f1d;
+  border-color: rgba(148, 163, 184, 0.22);
+  box-shadow:
+    5px 5px 12px var(--neu-shadow-dark),
+    -4px -4px 10px var(--neu-shadow-light);
+}
+
+[data-theme="dark"] .auth-brand-pill::before {
+  content: "";
+  position: absolute;
+  inset: -4%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 68% 48% at 88% 18%, rgba(255, 248, 236, 0.82) 0%, rgba(45, 212, 191, 0.32) 45%, transparent 74%),
+    radial-gradient(ellipse 50% 42% at 10% 88%, rgba(45, 212, 191, 0.34) 0%, transparent 72%);
+  -webkit-mask-image: radial-gradient(circle, #000 1.25px, transparent 1.45px);
+  mask-image: radial-gradient(circle, #000 1.25px, transparent 1.45px);
+  -webkit-mask-size: 5.5px 5.5px;
+  mask-size: 5.5px 5.5px;
+  opacity: 0.85;
+}
+
+/* Thẻ đăng nhập / đăng ký trượt ngang phong cách Neumorphic (phối bảng màu AegisHealth Light & Dark) */
+.neu-shell {
+  background-color: var(--neu-bg);
+  box-shadow:
+    12px 12px 26px var(--neu-shadow-dark),
+    -12px -12px 26px var(--neu-shadow-light);
+  border: 1px solid var(--border-default);
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.neu-switch-panel {
+  background-color: var(--neu-panel-bg);
+  box-shadow:
+    6px 0 22px var(--neu-shadow-dark),
+    -6px 0 22px var(--neu-shadow-dark);
+  transition:
+    left 1.05s cubic-bezier(0.65, 0, 0.35, 1),
+    background-color 180ms ease;
+}
+
+.neu-circle {
+  position: absolute;
+  border-radius: 9999px;
+  background-color: var(--neu-panel-bg);
+  box-shadow:
+    inset 8px 8px 14px var(--neu-inset-dark),
+    inset -8px -8px 14px var(--neu-inset-light);
+  pointer-events: none;
+  transition: transform 1.05s cubic-bezier(0.65, 0, 0.35, 1), background-color 180ms ease;
+}
+
+.neu-input {
+  background-color: var(--neu-bg);
+  color: var(--text-primary);
+  box-shadow:
+    inset 3px 3px 7px var(--neu-inset-dark),
+    inset -3px -3px 7px var(--neu-inset-light);
+  border: 1px solid transparent;
+  transition: box-shadow 160ms ease, border-color 160ms ease, background-color 180ms ease;
+}
+
+.neu-input::placeholder {
+  color: var(--text-muted);
+}
+
+.neu-input:focus {
+  border-color: var(--accent-brand);
+  box-shadow:
+    inset 4px 4px 8px var(--neu-inset-dark),
+    inset -4px -4px 8px var(--neu-inset-light),
+    0 0 0 2px var(--accent-brand-soft);
+}
+
+.neu-pill-btn {
+  background-color: var(--accent-brand);
+  color: #ffffff;
+  box-shadow:
+    6px 6px 14px var(--neu-shadow-dark),
+    -5px -5px 12px var(--neu-shadow-light);
+  transition: background-color 160ms ease, transform 120ms ease, box-shadow 160ms ease;
+}
+
+.neu-pill-btn:hover:not(:disabled) {
+  background-color: var(--accent-brand-hover);
+}
+
+.neu-pill-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  box-shadow:
+    inset 3px 3px 8px rgba(0, 0, 0, 0.22),
+    2px 2px 6px var(--neu-shadow-dark);
+}
+
+.neu-icon-pill {
+  background-color: var(--neu-bg);
+  color: var(--text-secondary);
+  box-shadow:
+    4px 4px 9px var(--neu-shadow-dark),
+    -4px -4px 9px var(--neu-shadow-light);
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.neu-icon-pill:hover {
+  color: var(--accent-brand-text);
+  transform: translateY(-1px);
+}
+
+@keyframes neu-stretch {
+  0%,
+  100% {
+    width: 40%;
+  }
+  45% {
+    width: 48%;
+  }
+}
+
+.neu-is-gx {
+  animation: neu-stretch 1.05s cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neu-switch-panel,
+  .neu-circle {
+    transition-duration: 0.01ms !important;
+  }
+  .neu-is-gx {
+    animation: none !important;
+  }
+  .row-flash-danger,
+  .row-flash-warn,
+  .row-flash-safe {
+    animation: none;
+  }
 }

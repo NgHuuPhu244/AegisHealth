@@ -10,6 +10,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     ehr_host: str
@@ -21,6 +27,8 @@ class Settings:
     internal_service_key: str
     cors_allow_origins: list[str]
     ehr_database_url: str | None = None
+    require_gateway_proxy: bool = False
+    ehr_default_secure_mode: bool = False
 
     @property
     def database_url(self) -> str:
@@ -58,4 +66,6 @@ def get_settings() -> Settings:
         jwt_expire_minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "480")),
         internal_service_key=os.getenv("INTERNAL_SERVICE_KEY", "aegishealth-internal-ctx-key-2026"),
         cors_allow_origins=origins,
+        require_gateway_proxy=_parse_bool(os.getenv("REQUIRE_GATEWAY_PROXY"), default=False),
+        ehr_default_secure_mode=_parse_bool(os.getenv("EHR_DEFAULT_SECURE_MODE"), default=False),
     )

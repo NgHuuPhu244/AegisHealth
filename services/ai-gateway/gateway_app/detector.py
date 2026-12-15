@@ -77,13 +77,76 @@ class HybridRiskEngine:
         path: str,
         resource_ctx: dict[str, Any] | None = None,
     ) -> DetectionResult:
-        if path in {"/api/v1/auth/login", "/api/v1/auth/me"}:
+        if path in {"/api/v1/auth/login", "/api/v1/auth/me", "/api/v1/auth/logout"}:
             return DetectionResult(
                 risk_score=4.0,
                 predicted_class="NORMAL",
                 reasons=["Yêu cầu xác thực / thông tin phiên thông thường"],
                 model_engine=self.model_engine,
             )
+
+        if path in {"/api/v1/auth/register", "/api/v1/auth/change-password"}:
+            suspicious_fields = int(features.get("suspicious_body_field_count", 0))
+            if suspicious_fields > 0:
+                return DetectionResult(
+                    risk_score=92.0,
+                    predicted_class="BOPLA_MASS_ASSIGNMENT",
+                    reasons=[
+                        f"Phát hiện chèn {suspicious_fields} trường đặc quyền/nhạy cảm (role, is_active, department_id…) tại {path}",
+                        "Nghi ngờ tấn công Mass Assignment / leo thang đặc quyền khi đăng ký hoặc cập nhật tài khoản (OWASP API3:2023)",
+                    ],
+                    model_engine=self.model_engine,
+                )
+            return DetectionResult(
+                risk_score=6.0,
+                predicted_class="NORMAL",
+                reasons=["Yêu cầu quản lý tài khoản hợp lệ, không phát hiện trường nhạy cảm bất thường"],
+                model_engine=self.model_engine,
+            )
+
+        # Các thao tác nghiệp vụ bệnh viện hợp lệ (Quản trị ADMIN, Lịch khám/Triage, Xét nghiệm, Chốt bệnh án)
+        # Chỉ miễn False Positive khi KHÔNG có bất kỳ tín hiệu BOLA/BFLA/BOPLA nào
+        has_direct_violation = (
+            int(features.get("role_endpoint_mismatch", 0)) > 0
+            or int(features.get("owner_mismatch", 0)) > 0
+            or int(features.get("suspicious_body_field_count", 0)) > 0
+        )
+        if not has_direct_violation:
+            if path in {"/api/v1/departments", "/api/v1/doctors"}:
+                return DetectionResult(
+                    risk_score=4.0,
+                    predicted_class="NORMAL",
+                    reasons=["Tra cứu danh mục khoa phòng / bác sĩ hợp lệ"],
+                    model_engine=self.model_engine,
+                )
+            if path.startswith("/api/v1/admin/") and role == "ADMIN":
+                return DetectionResult(
+                    risk_score=8.0,
+                    predicted_class="NORMAL",
+                    reasons=["Thao tác quản trị bệnh viện hợp lệ bởi tài khoản ADMIN"],
+                    model_engine=self.model_engine,
+                )
+            if path == "/api/v1/appointments" or path.startswith("/api/v1/appointments/"):
+                return DetectionResult(
+                    risk_score=8.0,
+                    predicted_class="NORMAL",
+                    reasons=["Thao tác quy trình lịch khám / sàng lọc Triage đúng thẩm quyền"],
+                    model_engine=self.model_engine,
+                )
+            if path == "/api/v1/lab-results" and int(features.get("http_method_write", 0)) == 1 and role in {"DOCTOR", "NURSE", "ADMIN"}:
+                return DetectionResult(
+                    risk_score=9.0,
+                    predicted_class="NORMAL",
+                    reasons=["Nhập phiếu kết quả xét nghiệm cận lâm sàng đúng thẩm quyền"],
+                    model_engine=self.model_engine,
+                )
+            if path.startswith("/api/v1/records/") and path.endswith("/finalize") and role in {"DOCTOR", "ADMIN"}:
+                return DetectionResult(
+                    risk_score=9.0,
+                    predicted_class="NORMAL",
+                    reasons=["Chốt hồ sơ bệnh án (FINALIZED) đúng thẩm quyền bác sĩ / quản trị"],
+                    model_engine=self.model_engine,
+                )
 
         baseline = self._evaluate_context_baseline(features=features, role=role, path=path, resource_ctx=resource_ctx)
         if self._ml_bundle is None:
@@ -229,8 +292,8 @@ class HybridRiskEngine:
         }
 
         if features["owner_mismatch"] == 1:
-            class_scores["BOLA_IDOR"] += 64.0
-            reasons.append("Truy cập hồ sơ không thuộc quyền sở hữu của bệnh nhân (+64)")
+            class_scores["BOLA_IDOR"] += 78.0
+            reasons.append("Truy cập hồ sơ không thuộc quyền sở hữu của bệnh nhân (+78)")
         if role == "PATIENT" and features["unique_resource_ids_60s"] >= 2:
             bonus = min(22.0, float(features["unique_resource_ids_60s"]) * 6.0)
             class_scores["BOLA_IDOR"] += bonus
