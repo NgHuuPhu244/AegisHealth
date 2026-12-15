@@ -2,20 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowRight,
-  CalendarBlank,
-  Check,
   CheckCircle,
   Clock,
   DownloadSimple,
-  FileText,
+  Drop,
   Flask,
   Heartbeat,
   LockSimple,
   MagnifyingGlass,
-  PencilSimple,
   Pill,
   Plus,
-  Users,
+  Stethoscope,
+  User,
+  WarningOctagon,
   X,
 } from "@phosphor-icons/react";
 import {
@@ -28,17 +27,9 @@ import {
   fetchPatientsApi,
   fetchPrescriptionsApi,
   fetchRecordsApi,
-  finalizeRecordApi,
-  patchRecordApi,
   updateAppointmentStatusApi,
 } from "../lib/api";
-import {
-  DEFAULT_VITALS_FORM,
-  parseSoapNote,
-  parseVitalsToForm,
-  serializeVitalsFromForm,
-  type StructuredVitals,
-} from "../lib/clinicalData";
+import { calculateAgeFromDob } from "../lib/clinicalData";
 import { parseVitalsSummary } from "../lib/socLabels";
 import type {
   ExportRecordsResponse,
@@ -53,18 +44,31 @@ import { CreateLabResultModal } from "./ehr/CreateLabResultModal";
 import { CreatePrescriptionModal } from "./ehr/CreatePrescriptionModal";
 import { CreateRecordModal, type RecordPrefillData } from "./ehr/CreateRecordModal";
 import { HospitalAdminView } from "./ehr/HospitalAdminView";
-import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { PatientChartPage } from "./ehr/PatientChartPage";
+import { PatientHealthPortal } from "./ehr/PatientHealthPortal";
 import { useToast } from "./ui/ToastProvider";
 
-export type EhrSubView = "records" | "patients" | "appointments" | "admin";
+export type EhrSubView = "records" | "patients" | "prescriptions" | "labs" | "appointments" | "admin";
+
+type RecordScopeFilter = "ALL" | "ACTIVE" | "FINALIZED" | "RESTRICTED";
+type RosterGroupMode = "patients" | "visits";
 
 interface Props {
   gatewayUrl: string;
   token: string;
   user: UserSummary;
   subView: EhrSubView;
+  selectedPatientId: number | null;
+  onSelectPatient: (patientId: number | null) => void;
   onSubViewChange: (next: EhrSubView) => void;
   onSessionRevoked?: (reason: string) => void;
+}
+
+function hasRealAllergy(text: string | undefined): boolean {
+  if (!text) return false;
+  const low = text.trim().toLowerCase();
+  if (!low) return false;
+  return !low.startsWith("chưa ghi nhận") && !low.startsWith("không có") && !low.startsWith("không ghi nhận");
 }
 
 export function EhrWorkspace({
@@ -72,55 +76,50 @@ export function EhrWorkspace({
   token,
   user,
   subView,
+  selectedPatientId,
+  onSelectPatient,
   onSubViewChange,
   onSessionRevoked,
 }: Props) {
   const { pushToast } = useToast();
 
-  // Dữ liệu lâm sàng
   const [records, setRecords] = useState<MedicalRecord[]>([]);
   const [patients, setPatients] = useState<PatientItem[]>([]);
-  const [selectedRecordId, setSelectedRecordId] = useState<number | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [labResults, setLabResults] = useState<LabResultItem[]>([]);
+  const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
-  // Chỉnh sửa sinh hiệu cấu trúc / ghi chú thật (PATCH /api/v1/records/{id})
-  const [editingRecord, setEditingRecord] = useState(false);
-  const [draftVitalsForm, setDraftVitalsForm] = useState<StructuredVitals>(DEFAULT_VITALS_FORM);
-  const [draftNotes, setDraftNotes] = useState("");
-  const [draftDiagnosis, setDraftDiagnosis] = useState("");
-  const [savingRecord, setSavingRecord] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<RecordScopeFilter>("ALL");
+  const [deptFilter, setDeptFilter] = useState<string>("ALL");
+  const [groupMode, setGroupMode] = useState<RosterGroupMode>("patients");
 
-  // Kết quả xét nghiệm & đơn thuốc thật lưu trong DB (không mất khi F5)
-  const [labResults, setLabResults] = useState<LabResultItem[]>([]);
-  const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>([]);
+  const [focusedRecordId, setFocusedRecordId] = useState<number | null>(null);
+  const [chartRefreshKey, setChartRefreshKey] = useState(0);
 
-  // Modal Tạo bệnh án chuẩn EMR (POST /api/v1/records)
   const [newRecModalOpen, setNewRecModalOpen] = useState(false);
   const [newRecPatientId, setNewRecPatientId] = useState<number>(1);
   const [recordPrefill, setRecordPrefill] = useState<RecordPrefillData | null>(null);
   const [savingNewRec, setSavingNewRec] = useState(false);
 
-  // Modal Kê đơn thuốc điện tử (POST /api/v1/prescriptions)
   const [rxModalOpen, setRxModalOpen] = useState(false);
   const [rxPatientId, setRxPatientId] = useState<number>(1);
   const [savingRx, setSavingRx] = useState(false);
 
-  // Modal Nhập kết quả xét nghiệm cận lâm sàng (POST /api/v1/lab-results)
   const [labModalOpen, setLabModalOpen] = useState(false);
   const [labPatientId, setLabPatientId] = useState<number>(1);
   const [savingLab, setSavingLab] = useState(false);
 
-  // Xác nhận Chốt bệnh án (POST /api/v1/records/{id}/finalize)
-  const [finalizeTarget, setFinalizeTarget] = useState<MedicalRecord | null>(null);
-  const [finalizing, setFinalizing] = useState(false);
-
-  // Modal Xuất hồ sơ toàn viện (GET /api/v1/admin/export-records)
   const [exportModalData, setExportModalData] = useState<ExportRecordsResponse | null>(null);
   const [exporting, setExporting] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isPatientRole = user.role === "PATIENT";
+  const patientSelfId = user.patient_id ?? patients[0]?.id ?? null;
+  const activeChartPatientId =
+    !isPatientRole && (subView === "records" || subView === "patients") ? selectedPatientId : null;
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -135,6 +134,7 @@ export function EhrWorkspace({
       } else if (
         e.key === "/" &&
         token &&
+        !activeChartPatientId &&
         (subView === "records" || subView === "patients") &&
         document.activeElement?.tagName !== "INPUT" &&
         document.activeElement?.tagName !== "TEXTAREA"
@@ -145,7 +145,18 @@ export function EhrWorkspace({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [token, subView, rxModalOpen, savingRx, labModalOpen, savingLab, newRecModalOpen, savingNewRec, exportModalData]);
+  }, [
+    token,
+    subView,
+    activeChartPatientId,
+    rxModalOpen,
+    savingRx,
+    labModalOpen,
+    savingLab,
+    newRecModalOpen,
+    savingNewRec,
+    exportModalData,
+  ]);
 
   const loadClinicalData = useCallback(async () => {
     if (!token) return;
@@ -162,9 +173,6 @@ export function EhrWorkspace({
       setPatients(ptList);
       setPrescriptions(rxList);
       setLabResults(labList);
-      setSelectedRecordId((prev) =>
-        prev && recList.some((r) => r.id === prev) ? prev : recList[0]?.id ?? null
-      );
       if (ptList[0]) {
         setRxPatientId((prev) => (ptList.some((p) => p.id === prev) ? prev : ptList[0].id));
         setNewRecPatientId((prev) => (ptList.some((p) => p.id === prev) ? prev : ptList[0].id));
@@ -188,117 +196,120 @@ export function EhrWorkspace({
     if (!token) {
       setRecords([]);
       setPatients([]);
-      setSelectedRecordId(null);
       setLabResults([]);
       setPrescriptions([]);
-      setEditingRecord(false);
       return;
     }
     void loadClinicalData();
   }, [token, loadClinicalData]);
 
+  const departmentOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const p of patients) if (p.department_name) names.add(p.department_name);
+    for (const r of records) if (r.department_name) names.add(r.department_name);
+    return Array.from(names).sort();
+  }, [patients, records]);
+
+  const patientMap = useMemo(() => {
+    const map = new Map<number, PatientItem>();
+    for (const p of patients) map.set(p.id, p);
+    return map;
+  }, [patients]);
+
+  const patientMetrics = useMemo(() => {
+    const recCount = new Map<number, number>();
+    const latestRec = new Map<number, MedicalRecord>();
+    const rxCount = new Map<number, number>();
+    const labCount = new Map<number, number>();
+    const hasRestricted = new Set<number>();
+
+    const sortedRecs = [...records].sort((a, b) => b.id - a.id);
+    for (const r of sortedRecs) {
+      recCount.set(r.patient_id, (recCount.get(r.patient_id) ?? 0) + 1);
+      if (!latestRec.has(r.patient_id)) latestRec.set(r.patient_id, r);
+      if (r.sensitivity_level === "RESTRICTED") hasRestricted.add(r.patient_id);
+    }
+    for (const rx of prescriptions) {
+      rxCount.set(rx.patient_id, (rxCount.get(rx.patient_id) ?? 0) + 1);
+    }
+    for (const lab of labResults) {
+      labCount.set(lab.patient_id, (labCount.get(lab.patient_id) ?? 0) + 1);
+    }
+    return { recCount, latestRec, rxCount, labCount, hasRestricted };
+  }, [records, prescriptions, labResults]);
+
+  // Danh sách gộp theo từng Bệnh nhân (mỗi bệnh nhân 1 dòng duy nhất, không bị lặp!)
+  const groupedPatientRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return patients
+      .map((pt) => {
+        const latest = patientMetrics.latestRec.get(pt.id) ?? null;
+        return {
+          patient: pt,
+          latestRecord: latest,
+          visitCount: patientMetrics.recCount.get(pt.id) ?? 0,
+          rxCount: patientMetrics.rxCount.get(pt.id) ?? 0,
+          labCount: patientMetrics.labCount.get(pt.id) ?? 0,
+          isRestricted: patientMetrics.hasRestricted.has(pt.id),
+        };
+      })
+      .filter((row) => {
+        if (deptFilter !== "ALL" && (row.patient.department_name || "") !== deptFilter) return false;
+        if (scopeFilter === "ACTIVE" && (!row.latestRecord || row.latestRecord.status === "FINALIZED")) return false;
+        if (scopeFilter === "FINALIZED" && row.latestRecord?.status !== "FINALIZED") return false;
+        if (scopeFilter === "RESTRICTED" && !row.isRestricted) return false;
+        if (!q) return true;
+        return (
+          row.patient.full_name.toLowerCase().includes(q) ||
+          row.patient.patient_code.toLowerCase().includes(q) ||
+          (row.patient.department_name || "").toLowerCase().includes(q) ||
+          (row.latestRecord?.icd10_code || "").toLowerCase().includes(q) ||
+          (row.latestRecord?.diagnosis || "").toLowerCase().includes(q) ||
+          (row.patient.chronic_conditions || "").toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.latestRecord?.id ?? 0) - (a.latestRecord?.id ?? 0));
+  }, [patients, patientMetrics, searchQuery, deptFilter, scopeFilter]);
+
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return records;
-    return records.filter(
-      (r) =>
-        r.patient_name.toLowerCase().includes(q) ||
-        r.patient_code.toLowerCase().includes(q) ||
-        r.icd10_code.toLowerCase().includes(q) ||
-        r.diagnosis.toLowerCase().includes(q) ||
-        r.department_name.toLowerCase().includes(q)
-    );
-  }, [records, searchQuery]);
+    return [...records]
+      .sort((a, b) => b.id - a.id)
+      .filter((r) => {
+        if (scopeFilter === "ACTIVE" && r.status === "FINALIZED") return false;
+        if (scopeFilter === "FINALIZED" && r.status !== "FINALIZED") return false;
+        if (scopeFilter === "RESTRICTED" && r.sensitivity_level !== "RESTRICTED") return false;
+        if (deptFilter !== "ALL" && r.department_name !== deptFilter) return false;
+        if (!q) return true;
+        return (
+          r.patient_name.toLowerCase().includes(q) ||
+          r.patient_code.toLowerCase().includes(q) ||
+          r.icd10_code.toLowerCase().includes(q) ||
+          r.diagnosis.toLowerCase().includes(q) ||
+          r.department_name.toLowerCase().includes(q)
+        );
+      });
+  }, [records, searchQuery, scopeFilter, deptFilter]);
 
   const filteredPatients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return patients;
-    return patients.filter(
-      (p) =>
+    return patients.filter((p) => {
+      if (deptFilter !== "ALL" && (p.department_name || "") !== deptFilter) return false;
+      if (scopeFilter === "RESTRICTED" && !patientMetrics.hasRestricted.has(p.id)) return false;
+      if (!q) return true;
+      return (
         p.full_name.toLowerCase().includes(q) ||
         p.patient_code.toLowerCase().includes(q) ||
         (p.department_name || "").toLowerCase().includes(q) ||
-        p.phone.includes(q)
-    );
-  }, [patients, searchQuery]);
+        p.phone.includes(q) ||
+        (p.chronic_conditions || "").toLowerCase().includes(q)
+      );
+    });
+  }, [patients, searchQuery, deptFilter, scopeFilter, patientMetrics]);
 
-  const selectedRecord = useMemo(
-    () => records.find((r) => r.id === selectedRecordId) ?? null,
-    [records, selectedRecordId]
-  );
-
-  const selectedVitals = useMemo(
-    () => (selectedRecord ? parseVitalsSummary(selectedRecord.vitals_summary) : []),
-    [selectedRecord]
-  );
-
-  const selectedPatientRx = useMemo(
-    () =>
-      selectedRecord
-        ? prescriptions.filter((rx) => rx.patient_id === selectedRecord.patient_id)
-        : [],
-    [selectedRecord, prescriptions]
-  );
-
-  const selectedPatientLabs = useMemo(
-    () =>
-      selectedRecord
-        ? labResults.filter((lab) => lab.patient_id === selectedRecord.patient_id)
-        : [],
-    [selectedRecord, labResults]
-  );
-
-  const selectedSoapBlocks = useMemo(
-    () => (selectedRecord ? parseSoapNote(selectedRecord.clinical_notes) : null),
-    [selectedRecord]
-  );
-
-  const restrictedCount = useMemo(
-    () => records.filter((r) => r.sensitivity_level === "RESTRICTED").length,
-    [records]
-  );
-
-  useEffect(() => {
-    setEditingRecord(false);
-  }, [selectedRecordId]);
-
-  function startEditRecord() {
-    if (!selectedRecord) return;
-    setDraftVitalsForm(parseVitalsToForm(selectedRecord.vitals_summary));
-    setDraftNotes(selectedRecord.clinical_notes);
-    setDraftDiagnosis(selectedRecord.diagnosis);
-    setEditingRecord(true);
-  }
-
-  async function handleSaveRecord(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token || !selectedRecord) return;
-    setSavingRecord(true);
-    try {
-      const payload: { vitals_summary: string; clinical_notes: string; diagnosis?: string } = {
-        vitals_summary: serializeVitalsFromForm(draftVitalsForm),
-        clinical_notes: draftNotes.trim(),
-      };
-      if (user?.role === "DOCTOR" || user?.role === "ADMIN") {
-        payload.diagnosis = draftDiagnosis.trim();
-      }
-      const updated = await patchRecordApi(gatewayUrl, token, selectedRecord.id, payload);
-      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-      setEditingRecord(false);
-      pushToast({
-        tone: "success",
-        title: `Đã lưu cập nhật hồ sơ #${updated.id}`,
-        description: `Bệnh nhân ${updated.patient_name}`,
-      });
-    } catch (err: unknown) {
-      pushToast({
-        tone: "error",
-        title: "Không thể cập nhật hồ sơ",
-        description: err instanceof Error ? err.message : "Yêu cầu bị từ chối.",
-      });
-    } finally {
-      setSavingRecord(false);
-    }
+  function openPatientChart(patientId: number, recordId?: number | null) {
+    setFocusedRecordId(recordId ?? null);
+    onSelectPatient(patientId);
   }
 
   async function handleStartExamFromQueue(prefill: RecordPrefillData) {
@@ -313,21 +324,16 @@ export function EhrWorkspace({
   }
 
   function handleOpenRecordFromQueue(recordId: number) {
-    setSearchQuery("");
-    setSelectedRecordId(recordId);
-    onSubViewChange("records");
-    if (!records.some((r) => r.id === recordId)) {
-      void loadClinicalData();
+    const rec = records.find((r) => r.id === recordId);
+    if (rec) {
+      setFocusedRecordId(rec.id);
+      onSubViewChange("records");
+      onSelectPatient(rec.patient_id);
+      return;
     }
-  }
-
-  function handleDrillDownPatient(p: PatientItem) {
-    setSearchQuery(p.patient_code);
-    const matching = records.find((r) => r.patient_id === p.id);
-    if (matching) {
-      setSelectedRecordId(matching.id);
-    }
-    onSubViewChange("records");
+    void loadClinicalData().then(() => {
+      onSubViewChange("records");
+    });
   }
 
   async function handleCreateRecordSubmit(
@@ -352,17 +358,18 @@ export function EhrWorkspace({
             medical_record_id: created.id,
           });
         } catch {
-          // Bệnh án đã lưu thành công; không làm gián đoạn nếu cập nhật trạng thái hẹn lỗi nhẹ
+          // Bệnh án đã lưu thành công
         }
       }
       setRecords((prev) => [created, ...prev]);
-      setSelectedRecordId(created.id);
       setNewRecModalOpen(false);
       setRecordPrefill(null);
+      setFocusedRecordId(created.id);
+      setChartRefreshKey((k) => k + 1);
       if (subView === "appointments") {
-        setSearchQuery("");
         onSubViewChange("records");
       }
+      onSelectPatient(created.patient_id);
       pushToast({
         tone: "success",
         title: linkedAppointmentId
@@ -385,59 +392,6 @@ export function EhrWorkspace({
     }
   }
 
-  async function handleCreateLabResultSubmit(payload: {
-    patient_id: number;
-    test_name: string;
-    result_value: string;
-    reference_range: string;
-    interpretation: string;
-  }) {
-    if (!token) return;
-    setSavingLab(true);
-    try {
-      const created = await createLabResultApi(gatewayUrl, token, payload);
-      setLabResults((prev) => [created, ...prev]);
-      setLabModalOpen(false);
-      pushToast({
-        tone: "success",
-        title: `Đã lưu kết quả xét nghiệm #${created.id}`,
-        description: `${created.test_name}: ${created.result_value}`,
-      });
-    } catch (err: unknown) {
-      pushToast({
-        tone: "error",
-        title: "Lưu phiếu xét nghiệm thất bại",
-        description: err instanceof Error ? err.message : "Không đủ quyền hoặc yêu cầu bị chặn.",
-      });
-    } finally {
-      setSavingLab(false);
-    }
-  }
-
-  async function handleConfirmFinalizeRecord() {
-    if (!token || !finalizeTarget) return;
-    setFinalizing(true);
-    try {
-      const updated = await finalizeRecordApi(gatewayUrl, token, finalizeTarget.id);
-      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-      setFinalizeTarget(null);
-      setEditingRecord(false);
-      pushToast({
-        tone: "success",
-        title: `Đã chốt bệnh án #${updated.id} (FINALIZED)`,
-        description: "Hồ sơ đã khóa chỉnh sửa theo quy chuẩn pháp lý bệnh viện.",
-      });
-    } catch (err: unknown) {
-      pushToast({
-        tone: "error",
-        title: "Không thể chốt bệnh án",
-        description: err instanceof Error ? err.message : "Yêu cầu bị từ chối.",
-      });
-    } finally {
-      setFinalizing(false);
-    }
-  }
-
   async function handleCreatePrescriptionSubmit(payload: {
     patient_id: number;
     medication_name: string;
@@ -449,6 +403,7 @@ export function EhrWorkspace({
     try {
       const created = await createPrescriptionApi(gatewayUrl, token, payload);
       setPrescriptions((prev) => [created, ...prev]);
+      setChartRefreshKey((k) => k + 1);
       setRxModalOpen(false);
       pushToast({
         tone: "success",
@@ -463,6 +418,36 @@ export function EhrWorkspace({
       });
     } finally {
       setSavingRx(false);
+    }
+  }
+
+  async function handleCreateLabResultSubmit(payload: {
+    patient_id: number;
+    test_name: string;
+    result_value: string;
+    reference_range: string;
+    interpretation: string;
+  }) {
+    if (!token) return;
+    setSavingLab(true);
+    try {
+      const created = await createLabResultApi(gatewayUrl, token, payload);
+      setLabResults((prev) => [created, ...prev]);
+      setChartRefreshKey((k) => k + 1);
+      setLabModalOpen(false);
+      pushToast({
+        tone: "success",
+        title: `Đã lưu kết quả xét nghiệm #${created.id}`,
+        description: `${created.test_name}: ${created.result_value}`,
+      });
+    } catch (err: unknown) {
+      pushToast({
+        tone: "error",
+        title: "Lưu phiếu xét nghiệm thất bại",
+        description: err instanceof Error ? err.message : "Không đủ quyền hoặc yêu cầu bị chặn.",
+      });
+    } finally {
+      setSavingLab(false);
     }
   }
 
@@ -498,225 +483,21 @@ export function EhrWorkspace({
     URL.revokeObjectURL(url);
   }
 
-  const canEditRecord = user.role === "DOCTOR" || user.role === "NURSE" || user.role === "ADMIN";
   const canPrescribe = user.role === "DOCTOR" || user.role === "ADMIN";
   const canCreateLab = user.role === "DOCTOR" || user.role === "NURSE" || user.role === "ADMIN";
   const canAdminExport = user.role === "ADMIN";
-  const isClinicalListView = subView === "records" || subView === "patients";
 
   const nowHour = new Date().getHours();
   const hasShiftRule = user.role === "DOCTOR" || user.role === "NURSE";
   const inShift = !hasShiftRule || (nowHour >= user.shift_start_hour && nowHour < user.shift_end_hour);
 
+  const restrictedCount = useMemo(
+    () => records.filter((r) => r.sensitivity_level === "RESTRICTED").length,
+    [records]
+  );
+
   return (
-    <div className="space-y-4">
-      {isClinicalListView && (
-        <>
-          {/* 3 Thẻ tóm tắt ca trực & nghiệp vụ lâm sàng */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="surface-card rounded-xl px-4 py-3 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">Phạm vi bệnh án</div>
-                <div className="text-lg font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
-                  {records.length}{" "}
-                  <span className="text-xs font-normal text-[var(--text-secondary)]">
-                    hồ sơ · {patients.length} bệnh nhân
-                  </span>
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  {restrictedCount > 0 ? (
-                    <span style={{ color: "var(--status-danger)" }} className="font-medium">
-                      {restrictedCount} hồ sơ mức bảo mật RESTRICTED
-                    </span>
-                  ) : (
-                    user.department_name || "Phạm vi toàn viện"
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <button
-                  type="button"
-                  onClick={() => onSubViewChange("records")}
-                  className={`rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-                    subView === "records" ? "badge-brand" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  Bệnh án
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSubViewChange("patients")}
-                  className={`rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-                    subView === "patients" ? "badge-brand" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  Danh bạ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSubViewChange("appointments")}
-                  className="rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  Lịch khám
-                </button>
-              </div>
-            </div>
-
-            <div className="surface-card rounded-xl px-4 py-3 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">Trạng thái ca trực thực tế (ABAC)</div>
-                <div className="mt-1">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      inShift ? "badge-safe" : "badge-warn"
-                    }`}
-                  >
-                    {inShift ? <CheckCircle size={12} weight="bold" /> : <Clock size={12} weight="bold" />}
-                    {hasShiftRule
-                      ? inShift
-                        ? "Đang trong ca trực"
-                        : "Ngoài ca trực (AI giám sát chặt)"
-                      : "Truy cập 24/7 theo vai trò"}
-                  </span>
-                </div>
-                <div className="text-[11px] font-mono text-[var(--text-muted)] mt-1 tabular-nums">
-                  Khung trực {String(user.shift_start_hour).padStart(2, "0")}:00–
-                  {String(user.shift_end_hour).padStart(2, "0")}:00 · Hiện tại {String(nowHour).padStart(2, "0")}h
-                </div>
-              </div>
-            </div>
-
-            <div className="surface-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-[11px] text-[var(--text-muted)]">Thao tác lâm sàng</div>
-                <div className="text-xs font-medium text-[var(--text-secondary)] mt-0.5">
-                  {canPrescribe
-                    ? "Lập bệnh án, kê đơn & chốt hồ sơ"
-                    : canEditRecord
-                    ? "Sàng lọc Triage, sinh hiệu & nhập xét nghiệm"
-                    : "Đặt lịch khám & tra cứu hồ sơ cá nhân"}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {user.role === "PATIENT" && (
-                  <button
-                    type="button"
-                    onClick={() => onSubViewChange("appointments")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-                  >
-                    <CalendarBlank size={14} weight="bold" aria-hidden="true" />
-                    Đăng ký khám bệnh
-                  </button>
-                )}
-                {user.role === "NURSE" && (
-                  <button
-                    type="button"
-                    onClick={() => onSubViewChange("appointments")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-                  >
-                    <Heartbeat size={14} weight="bold" aria-hidden="true" />
-                    Hàng đợi Triage
-                  </button>
-                )}
-                {canPrescribe && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRecordPrefill(null);
-                        if (selectedRecord) setNewRecPatientId(selectedRecord.patient_id);
-                        setNewRecModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer"
-                    >
-                      <Plus size={13} weight="bold" aria-hidden="true" />
-                      Tạo bệnh án
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (selectedRecord) setRxPatientId(selectedRecord.patient_id);
-                        setRxModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-                    >
-                      <Pill size={13} weight="bold" aria-hidden="true" />
-                      Kê đơn
-                    </button>
-                  </>
-                )}
-                {canCreateLab && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (selectedRecord) setLabPatientId(selectedRecord.patient_id);
-                      setLabModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                  >
-                    <Flask size={13} weight="bold" aria-hidden="true" />
-                    Xét nghiệm
-                  </button>
-                )}
-                {canAdminExport && (
-                  <button
-                    type="button"
-                    disabled={exporting}
-                    onClick={() => void handleExportAdminRecords()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
-                  >
-                    <DownloadSimple size={13} weight="bold" aria-hidden="true" />
-                    {exporting ? "Đang xuất…" : "Xuất JSON"}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Tìm kiếm nhanh */}
-          <div className="relative max-w-md">
-            <MagnifyingGlass
-              size={15}
-              weight="bold"
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo tên bệnh nhân, mã BN, mã ICD-10 hoặc chẩn đoán… (phím /)"
-              className="w-full rounded-lg aegis-input pl-9 pr-8 py-2 text-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                aria-label="Xóa từ khóa"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X size={14} weight="bold" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </>
-      )}
-
-      {dataError && isClinicalListView && (
-        <div role="alert" className="rounded-xl badge-danger px-4 py-3 text-xs flex items-center justify-between gap-3">
-          <span>{dataError}</span>
-          <button
-            type="button"
-            onClick={() => void loadClinicalData()}
-            className="rounded-md bg-[var(--status-danger)] px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
-          >
-            Tải lại
-          </button>
-        </div>
-      )}
-
-      {/* SUBVIEW: LỊCH KHÁM & HÀNG ĐỢI BỆNH VIỆN (M1) */}
+    <div className="space-y-5">
       {subView === "appointments" ? (
         <AppointmentsView
           gatewayUrl={gatewayUrl}
@@ -727,7 +508,6 @@ export function EhrWorkspace({
           onOpenRecord={handleOpenRecordFromQueue}
         />
       ) : subView === "admin" && user.role === "ADMIN" ? (
-        /* SUBVIEW: QUẢN TRỊ NHÂN SỰ & DYNAMIC ABAC (M2 — ADMIN ONLY) */
         <HospitalAdminView
           gatewayUrl={gatewayUrl}
           token={token}
@@ -735,530 +515,577 @@ export function EhrWorkspace({
           patients={patients}
           onAbacChanged={() => void loadClinicalData()}
         />
-      ) : subView === "records" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-5 surface-card rounded-xl overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileText size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                <h2 className="text-xs font-semibold text-[var(--text-primary)]">Danh sách hồ sơ bệnh án</h2>
+      ) : isPatientRole && patientSelfId ? (
+        <PatientHealthPortal
+          gatewayUrl={gatewayUrl}
+          token={token}
+          user={user}
+          patientId={patientSelfId}
+          section={subView === "prescriptions" || subView === "labs" ? subView : "records"}
+          initialRecordId={focusedRecordId}
+          refreshKey={chartRefreshKey}
+          onNavigateSection={(sec) => onSubViewChange(sec)}
+          onGoToAppointments={() => onSubViewChange("appointments")}
+          onProfileUpdated={(updated) =>
+            setPatients((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+          }
+          onSessionRevoked={onSessionRevoked}
+        />
+      ) : activeChartPatientId ? (
+        <PatientChartPage
+          gatewayUrl={gatewayUrl}
+          token={token}
+          user={user}
+          patientId={activeChartPatientId}
+          initialRecordId={focusedRecordId}
+          refreshKey={chartRefreshKey}
+          canGoBack={!isPatientRole}
+          onBack={() => {
+            setFocusedRecordId(null);
+            onSelectPatient(null);
+          }}
+          onOpenCreateRecord={(pid) => {
+            setRecordPrefill(null);
+            setNewRecPatientId(pid);
+            setNewRecModalOpen(true);
+          }}
+          onOpenCreateRx={(pid) => {
+            setRxPatientId(pid);
+            setRxModalOpen(true);
+          }}
+          onOpenCreateLab={(pid) => {
+            setLabPatientId(pid);
+            setLabModalOpen(true);
+          }}
+          onGoToAppointments={() => onSubViewChange("appointments")}
+          onRecordMutated={(updated) =>
+            setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
+          }
+          onSessionRevoked={onSessionRevoked}
+        />
+      ) : (
+        /* ================= TẦNG 1: TỜ DANH SÁCH BỆNH NHÂN LIỀN KHỐI (1 PAPER SHEET DUY NHẤT) ================= */
+        <section className="paper-sheet rounded-2xl overflow-hidden">
+          {/* Đầu trang Editorial: Tiêu đề + Thống kê gộp dòng + Nút hành động chính */}
+          <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-[var(--border-default)] flex flex-wrap items-end justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] heading-tight">
+                  {subView === "records" ? "Hồ sơ Bệnh án Lâm sàng" : "Danh bạ Bệnh nhân"}
+                </h2>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                    inShift ? "badge-safe" : "badge-warn"
+                  }`}
+                >
+                  {inShift ? <CheckCircle size={11} weight="bold" /> : <Clock size={11} weight="bold" />}
+                  {hasShiftRule
+                    ? inShift
+                      ? `Ca trực ${user.shift_start_hour}h–${user.shift_end_hour}h`
+                      : `Ngoài ca (${nowHour}h)`
+                    : "ABAC 24/7"}
+                </span>
               </div>
-              <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-                {filteredRecords.length}/{records.length}
-              </span>
+              <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                <strong className="text-[var(--text-primary)]">{patients.length}</strong> bệnh nhân trong phạm vi ·{" "}
+                <strong className="text-[var(--text-primary)]">{records.length}</strong> đợt bệnh án
+                {restrictedCount > 0 && (
+                  <>
+                    {" "}·{" "}
+                    <span className="font-semibold" style={{ color: "var(--status-danger)" }}>
+                      {restrictedCount} bảo mật cao
+                    </span>
+                  </>
+                )}{" "}
+                · Nhấn vào bệnh nhân để mở Trang Bệnh án toàn màn hình
+              </p>
             </div>
 
-            {loadingData ? (
-              <div className="p-4 space-y-3">
-                {[1, 2, 3, 4].map((i) => (
-                  <div key={i} className="animate-pulse space-y-2 py-2 border-b border-[var(--border-default)] last:border-0">
-                    <div className="h-3.5 w-2/3 rounded bg-[var(--bg-subtle)]" />
-                    <div className="h-3 w-full rounded bg-[var(--bg-subtle)]" />
-                  </div>
-                ))}
-              </div>
-            ) : filteredRecords.length === 0 ? (
-              <div className="p-8 text-center space-y-2.5">
-                <div className="text-xs text-[var(--text-muted)]">
-                  {records.length === 0 && user.role === "PATIENT"
-                    ? "Bạn chưa có hồ sơ bệnh án nào. Hãy đăng ký khám bệnh để bác sĩ tiếp nhận và lập bệnh án."
-                    : "Không có hồ sơ bệnh án nào phù hợp bộ lọc."}
-                </div>
-                {records.length === 0 && user.role === "PATIENT" && (
+            <div className="flex flex-wrap items-center gap-2">
+              {user.role === "NURSE" && (
+                <button
+                  type="button"
+                  onClick={() => onSubViewChange("appointments")}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer whitespace-nowrap"
+                >
+                  <Heartbeat size={14} weight="bold" aria-hidden="true" />
+                  Hàng đợi Triage
+                </button>
+              )}
+              {canPrescribe && (
+                <>
                   <button
                     type="button"
-                    onClick={() => onSubViewChange("appointments")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
+                    onClick={() => {
+                      setRecordPrefill(null);
+                      setNewRecModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer whitespace-nowrap"
                   >
-                    <CalendarBlank size={14} weight="bold" aria-hidden="true" />
-                    Đăng ký khám bệnh ngay
+                    <Plus size={14} weight="bold" aria-hidden="true" />
+                    Tạo bệnh án
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRxModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] hover:text-[var(--accent-brand-text)] cursor-pointer whitespace-nowrap"
+                  >
+                    <Pill size={14} weight="duotone" aria-hidden="true" />
+                    Kê đơn
+                  </button>
+                </>
+              )}
+              {canCreateLab && (
+                <button
+                  type="button"
+                  onClick={() => setLabModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] hover:text-[var(--accent-brand-text)] cursor-pointer whitespace-nowrap"
+                >
+                  <Flask size={14} weight="duotone" aria-hidden="true" />
+                  Xét nghiệm
+                </button>
+              )}
+              {canAdminExport && (
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => void handleExportAdminRecords()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <DownloadSimple size={14} weight="bold" aria-hidden="true" />
+                  {exporting ? "Đang xuất…" : "Xuất JSON"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Thanh lọc nội tuyến dính liền trên đầu bảng (0 hộp nổi rời) */}
+          <div className="px-5 sm:px-6 py-3 rail-tint border-b border-[var(--border-default)] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <MagnifyingGlass
+                  size={14}
+                  weight="bold"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm tên, mã BN, ICD-10, chẩn đoán… (phím /)"
+                  className="w-full rounded-lg aegis-input pl-8 pr-7 py-1.5 text-xs"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Xóa từ khóa"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X size={13} weight="bold" aria-hidden="true" />
                   </button>
                 )}
               </div>
-            ) : (
-              <div className="divide-y divide-[var(--border-default)] max-h-[560px] overflow-y-auto">
-                {filteredRecords.map((rec) => {
-                  const active = selectedRecord?.id === rec.id;
-                  return (
+
+              {departmentOptions.length > 1 && (
+                <select
+                  aria-label="Lọc theo chuyên khoa"
+                  value={deptFilter}
+                  onChange={(e) => setDeptFilter(e.target.value)}
+                  className="rounded-lg aegis-input px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <option value="ALL">Tất cả chuyên khoa</option>
+                  {departmentOptions.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {subView === "records" && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: "ALL", label: "Tất cả" },
+                      { id: "ACTIVE", label: "Đang điều trị" },
+                      { id: "FINALIZED", label: "Đã chốt" },
+                      ...(restrictedCount > 0 ? [{ id: "RESTRICTED" as const, label: `Bảo mật (${restrictedCount})` }] : []),
+                    ] as Array<{ id: RecordScopeFilter; label: string }>
+                  ).map((f) => (
                     <button
-                      key={rec.id}
+                      key={f.id}
                       type="button"
-                      onClick={() => setSelectedRecordId(rec.id)}
-                      className={`w-full text-left px-4 py-3 transition-colors cursor-pointer border-l-2 ${
-                        active
-                          ? "bg-[var(--bg-selected)] border-l-[var(--accent-brand)]"
-                          : "border-l-transparent hover:bg-[var(--bg-hover)]"
+                      onClick={() => setScopeFilter(f.id)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                        scopeFilter === f.id
+                          ? "badge-brand"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                          #{rec.id} · {rec.patient_name}
-                        </span>
-                        <span className="shrink-0 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md badge-neutral">
-                          {rec.icd10_code}
-                        </span>
-                      </div>
-                      <div className="text-xs text-[var(--text-secondary)] mt-1 truncate">{rec.diagnosis}</div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-1.5 flex items-center justify-between gap-2">
-                        <span className="truncate">{rec.department_name}</span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {rec.status === "FINALIZED" && (
-                            <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded badge-safe">
-                              <LockSimple size={10} weight="bold" aria-hidden="true" />
-                              ĐÃ CHỐT
-                            </span>
-                          )}
-                          {rec.sensitivity_level === "RESTRICTED" && (
-                            <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded badge-danger">
-                              RESTRICTED
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                      {f.label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {subView === "records" && (
+              <div className="inline-flex rounded-lg bg-[var(--bg-surface)] p-0.5 border border-[var(--border-default)] text-[11px] font-semibold shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setGroupMode("patients")}
+                  className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
+                    groupMode === "patients"
+                      ? "bg-[var(--accent-brand)] text-white"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Theo bệnh nhân ({groupedPatientRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGroupMode("visits")}
+                  className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
+                    groupMode === "visits"
+                      ? "bg-[var(--accent-brand)] text-white"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Từng đợt khám ({filteredRecords.length})
+                </button>
               </div>
             )}
           </div>
 
-          <div className="lg:col-span-7 surface-card rounded-xl p-5">
-            <AnimatePresence mode="wait">
-              {selectedRecord ? (
-                <motion.div
-                  key={selectedRecord.id}
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
-                  className="space-y-4"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-default)] pb-3.5">
-                    <div>
-                      <div className="text-[11px] font-mono text-[var(--text-muted)]">
-                        {selectedRecord.patient_code} · Hồ sơ #{selectedRecord.id} · Trạng thái: {selectedRecord.status}
+          {dataError && (
+            <div role="alert" className="mx-5 my-3 rounded-xl badge-danger px-4 py-3 text-xs flex items-center justify-between gap-3">
+              <span>{dataError}</span>
+              <button
+                type="button"
+                onClick={() => void loadClinicalData()}
+                className="rounded-md bg-[var(--status-danger)] px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+              >
+                Tải lại
+              </button>
+            </div>
+          )}
+
+          {/* NỘI DUNG DANH SÁCH */}
+          {loadingData ? (
+            <div className="p-6 space-y-3">
+              {[1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="h-14 rounded-xl bg-[var(--bg-subtle)] animate-pulse" />
+              ))}
+            </div>
+          ) : subView === "records" && groupMode === "patients" ? (
+            /* CHẾ ĐỘ MẶC ĐỊNH: GỘP THEO TỪNG BỆNH NHÂN (MỖI BỆNH NHÂN 1 DÒNG SẠCH, 0 LẶP!) */
+            groupedPatientRows.length === 0 ? (
+              <div className="p-12 text-center space-y-2">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">Không có bệnh nhân phù hợp</div>
+                <p className="text-xs text-[var(--text-muted)]">Thử xóa từ khóa hoặc chuyển bộ lọc sang “Tất cả”.</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-default)]">
+                {groupedPatientRows.map(({ patient: pt, latestRecord: rec, visitCount, rxCount, labCount, isRestricted }) => {
+                  const age = calculateAgeFromDob(pt.dob);
+                  const allergy = hasRealAllergy(pt.allergies);
+                  const vitals = rec ? parseVitalsSummary(rec.vitals_summary).slice(0, 3) : [];
+                  return (
+                    <div
+                      key={pt.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openPatientChart(pt.id, rec?.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openPatientChart(pt.id, rec?.id);
+                        }
+                      }}
+                      className="group px-5 sm:px-6 py-4 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-center"
+                    >
+                      {/* Cột 1 (4/12): Danh tính + Nhóm máu + Cảnh báo Dị ứng */}
+                      <div className="lg:col-span-4 flex items-center gap-3.5 min-w-0">
+                        <div className="h-10 w-10 rounded-full patient-avatar flex items-center justify-center shrink-0">
+                          <User size={19} weight="duotone" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-bold text-[var(--text-primary)] group-hover:text-[var(--accent-brand-text)] transition-colors truncate">
+                              {pt.full_name}
+                            </span>
+                            <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded badge-neutral">
+                              {pt.patient_code}
+                            </span>
+                            {pt.blood_type && pt.blood_type !== "Chưa xác định" && (
+                              <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-neutral">
+                                <Drop size={10} weight="fill" className="text-[var(--status-danger)] opacity-75" aria-hidden="true" />
+                                {pt.blood_type}
+                              </span>
+                            )}
+                            {allergy && (
+                              <span
+                                title={`Dị ứng: ${pt.allergies}`}
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded badge-danger"
+                              >
+                                <WarningOctagon size={10} weight="fill" aria-hidden="true" />
+                                Dị ứng
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-x-2">
+                            <span>
+                              {pt.gender}
+                              {age !== null ? ` · ${age}t` : ""}
+                            </span>
+                            <span className="text-[var(--accent-brand-text)] font-medium">
+                              {pt.department_name || "Đa khoa"}
+                            </span>
+                            {pt.assigned_doctor_names && pt.assigned_doctor_names[0] && (
+                              <span className="hidden xl:inline truncate">· {pt.assigned_doctor_names[0]}</span>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <h2 className="text-base font-bold text-[var(--text-primary)] mt-0.5">
-                        {selectedRecord.patient_name}
-                      </h2>
-                      <div className="text-xs font-medium text-[var(--accent-brand-text)] mt-0.5">
-                        {selectedRecord.department_name}
+
+                      {/* Cột 2 (4/12): Chẩn đoán gần nhất + Số đợt khám / Đơn / XN */}
+                      <div className="lg:col-span-4 min-w-0 space-y-1">
+                        {rec ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-brand">
+                              {rec.icd10_code}
+                            </span>
+                            <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                              {rec.diagnosis}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-[var(--text-muted)]">Chưa có bệnh án</div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)] font-mono">
+                          <span>{visitCount} bệnh án</span>
+                          <span>·</span>
+                          <span>{rxCount} đơn</span>
+                          <span>·</span>
+                          <span>{labCount} XN</span>
+                          {rec?.status === "FINALIZED" && (
+                            <span className="inline-flex items-center gap-0.5 font-semibold px-1.5 py-0.2 rounded badge-safe">
+                              <LockSimple size={9} weight="bold" aria-hidden="true" />
+                              ĐÃ CHỐT
+                            </span>
+                          )}
+                          {isRestricted && (
+                            <span className="font-bold px-1.5 py-0.2 rounded badge-danger">RESTRICTED</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Cột 3 (2/12): Chỉ số sinh hiệu gần nhất */}
+                      <div className="lg:col-span-2 flex flex-wrap gap-1.5">
+                        {vitals.map((v, i) => (
+                          <span
+                            key={i}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-mono font-semibold ${
+                              v.tone === "danger"
+                                ? "badge-danger"
+                                : v.tone === "warn"
+                                ? "badge-warn"
+                                : "badge-neutral"
+                            }`}
+                          >
+                            {v.label === "Huyết áp" ? "HA" : v.label === "Nhịp tim" ? "HR" : v.label} {v.value}
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* Cột 4 (2/12): Mở Trang Bệnh nhân */}
+                      <div className="lg:col-span-2 flex items-center justify-end">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] group-hover:bg-[var(--accent-brand)] group-hover:text-white group-hover:border-[var(--accent-brand)] transition-colors whitespace-nowrap">
+                          Mở hồ sơ
+                          <ArrowRight size={13} weight="bold" aria-hidden="true" />
+                        </span>
                       </div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-mono font-semibold px-2 py-1 rounded-md badge-neutral">
-                        ICD-10: {selectedRecord.icd10_code}
+                  );
+                })}
+              </div>
+            )
+          ) : subView === "records" ? (
+            /* CHẾ ĐỘ XEM TỪNG ĐỢT KHÁM LẺ */
+            <div className="divide-y divide-[var(--border-default)]">
+              {filteredRecords.map((rec) => {
+                const pt = patientMap.get(rec.patient_id);
+                const vitals = parseVitalsSummary(rec.vitals_summary).slice(0, 3);
+                return (
+                  <div
+                    key={rec.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openPatientChart(rec.patient_id, rec.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openPatientChart(rec.patient_id, rec.id);
+                      }
+                    }}
+                    className="group px-5 sm:px-6 py-3.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer grid grid-cols-1 lg:grid-cols-12 gap-3 items-center"
+                  >
+                    <div className="lg:col-span-4 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-[var(--text-muted)]">#{rec.id}</span>
+                        <span className="text-sm font-bold text-[var(--text-primary)] group-hover:text-[var(--accent-brand-text)] truncate">
+                          {rec.patient_name}
+                        </span>
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded badge-neutral">
+                          {rec.patient_code}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        {rec.department_name} · {new Date(rec.updated_at).toLocaleString("vi-VN")}
+                      </div>
+                    </div>
+                    <div className="lg:col-span-4 min-w-0 flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-brand">
+                        {rec.icd10_code}
                       </span>
-                      <span
-                        className={`text-[11px] font-mono font-semibold px-2 py-1 rounded-md ${
-                          selectedRecord.sensitivity_level === "RESTRICTED" ? "badge-danger" : "badge-safe"
-                        }`}
-                      >
-                        {selectedRecord.sensitivity_level}
+                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                        {rec.diagnosis}
                       </span>
-                      {selectedRecord.status === "FINALIZED" && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-1 rounded-md badge-safe">
-                          <LockSimple size={12} weight="bold" aria-hidden="true" />
+                      {rec.status === "FINALIZED" && (
+                        <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded badge-safe">
                           ĐÃ CHỐT
                         </span>
                       )}
-                      {canEditRecord &&
-                        !editingRecord &&
-                        (selectedRecord.status !== "FINALIZED" || user.role === "ADMIN") && (
-                          <button
-                            type="button"
-                            onClick={startEditRecord}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer"
-                          >
-                            <PencilSimple size={13} weight="bold" aria-hidden="true" />
-                            Cập nhật
-                          </button>
-                        )}
-                      {canPrescribe && !editingRecord && selectedRecord.status !== "FINALIZED" && (
-                        <button
-                          type="button"
-                          onClick={() => setFinalizeTarget(selectedRecord)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-brand)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-                        >
-                          <LockSimple size={13} weight="bold" aria-hidden="true" />
-                          Chốt bệnh án
-                        </button>
-                      )}
+                    </div>
+                    <div className="lg:col-span-2 flex flex-wrap gap-1">
+                      {vitals.map((v, i) => (
+                        <span key={i} className="rounded px-1.5 py-0.5 text-[10px] font-mono badge-neutral">
+                          {v.label === "Huyết áp" ? "HA" : v.label === "Nhịp tim" ? "HR" : v.label} {v.value}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="lg:col-span-2 flex justify-end">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-brand-text)]">
+                        {pt ? "Xem đợt khám" : "Chi tiết"}
+                        <ArrowRight size={13} weight="bold" aria-hidden="true" />
+                      </span>
                     </div>
                   </div>
-
-                  {editingRecord ? (
-                    <form onSubmit={handleSaveRecord} className="space-y-3.5">
-                      {(user.role === "DOCTOR" || user.role === "ADMIN") && (
-                        <div className="space-y-1">
-                          <label htmlFor="edit-diag" className="block text-xs font-semibold text-[var(--text-primary)]">
-                            Chẩn đoán
-                          </label>
-                          <input
-                            id="edit-diag"
-                            type="text"
-                            value={draftDiagnosis}
-                            onChange={(e) => setDraftDiagnosis(e.target.value)}
-                            required
-                            className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                          />
-                        </div>
-                      )}
-                      <div className="space-y-2">
-                        <div className="text-xs font-semibold text-[var(--text-primary)]">
-                          Chỉ số sinh hiệu (nhập theo từng thông số)
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                          <div className="space-y-1">
-                            <label htmlFor="edit-sys" className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              HA tâm thu (mmHg)
-                            </label>
-                            <input
-                              id="edit-sys"
-                              type="number"
-                              value={draftVitalsForm.systolic}
-                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, systolic: e.target.value }))}
-                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="edit-dia" className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              HA tâm trương (mmHg)
-                            </label>
-                            <input
-                              id="edit-dia"
-                              type="number"
-                              value={draftVitalsForm.diastolic}
-                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, diastolic: e.target.value }))}
-                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="edit-hr" className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              Nhịp tim (l/p)
-                            </label>
-                            <input
-                              id="edit-hr"
-                              type="number"
-                              value={draftVitalsForm.heartRate}
-                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, heartRate: e.target.value }))}
-                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="edit-spo2" className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              SpO₂ (%)
-                            </label>
-                            <input
-                              id="edit-spo2"
-                              type="number"
-                              value={draftVitalsForm.spo2}
-                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, spo2: e.target.value }))}
-                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="edit-temp" className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              Thân nhiệt (°C)
-                            </label>
-                            <input
-                              id="edit-temp"
-                              type="number"
-                              step="0.1"
-                              value={draftVitalsForm.temp}
-                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, temp: e.target.value }))}
-                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="edit-rr" className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              Nhịp thở (l/p)
-                            </label>
-                            <input
-                              id="edit-rr"
-                              type="number"
-                              value={draftVitalsForm.respRate}
-                              onChange={(e) => setDraftVitalsForm((v) => ({ ...v, respRate: e.target.value }))}
-                              className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                      <div className="space-y-1">
-                        <label htmlFor="edit-notes" className="block text-xs font-semibold text-[var(--text-primary)]">
-                          Diễn tiến &amp; ghi chú lâm sàng
-                        </label>
-                        <textarea
-                          id="edit-notes"
-                          rows={4}
-                          value={draftNotes}
-                          onChange={(e) => setDraftNotes(e.target.value)}
-                          required
-                          className="w-full rounded-lg aegis-input px-3 py-2 text-xs leading-relaxed"
-                        />
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={savingRecord}
-                          onClick={() => setEditingRecord(false)}
-                          className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
-                        >
-                          Hủy
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={savingRecord}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-50"
-                        >
-                          <Check size={14} weight="bold" aria-hidden="true" />
-                          {savingRecord ? "Đang lưu…" : "Lưu thay đổi (PATCH)"}
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <div className="space-y-4">
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                          Chẩn đoán chính
-                        </div>
-                        <div className="text-sm font-semibold text-[var(--text-primary)]">
-                          {selectedRecord.diagnosis}
-                        </div>
-                      </div>
-
-                      {/* Thẻ sinh hiệu trực quan kèm cờ cảnh báo y khoa */}
-                      <div className="space-y-2">
-                        <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          <Heartbeat size={14} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                          Chỉ số sinh hiệu
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                          {selectedVitals.map((v, idx) => (
-                            <div key={idx} className="surface-subtle rounded-lg px-3 py-2.5 space-y-0.5">
-                              <div className="flex items-center justify-between gap-1.5">
-                                <span className="text-[11px] text-[var(--text-muted)]">{v.label}</span>
-                                {v.statusLabel && (
-                                  <span
-                                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
-                                      v.tone === "danger"
-                                        ? "badge-danger"
-                                        : v.tone === "warn"
-                                        ? "badge-warn"
-                                        : "badge-safe"
-                                    }`}
-                                  >
-                                    {v.statusLabel}
-                                  </span>
-                                )}
+                );
+              })}
+            </div>
+          ) : (
+            /* DANH BẠ BỆNH NHÂN DẠNG BẢNG SẮC NÉT */
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="rail-tint border-b border-[var(--border-default)] text-[var(--text-secondary)]">
+                  <tr>
+                    <th className="py-3 px-5 font-semibold">Bệnh nhân</th>
+                    <th className="py-3 px-3 font-semibold">Nhóm máu &amp; Dị ứng</th>
+                    <th className="py-3 px-3 font-semibold">Liên hệ / BHYT</th>
+                    <th className="py-3 px-3 font-semibold">Khoa &amp; Bác sĩ phụ trách</th>
+                    <th className="py-3 px-3 font-semibold">Chẩn đoán gần nhất</th>
+                    <th className="py-3 px-5 font-semibold text-right">Hồ sơ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-default)]">
+                  {filteredPatients.map((p) => {
+                    const age = calculateAgeFromDob(p.dob);
+                    const allergy = hasRealAllergy(p.allergies);
+                    const latest = patientMetrics.latestRec.get(p.id);
+                    const recN = patientMetrics.recCount.get(p.id) ?? 0;
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => openPatientChart(p.id, latest?.id)}
+                        className="group hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      >
+                        <td className="py-3.5 px-5">
+                          <div className="flex items-center gap-3">
+                            <div className="h-9 w-9 rounded-full patient-avatar flex items-center justify-center shrink-0">
+                              <User size={18} weight="duotone" aria-hidden="true" />
+                            </div>
+                            <div>
+                              <div className="font-bold text-[var(--text-primary)] group-hover:text-[var(--accent-brand-text)]">
+                                {p.full_name}
                               </div>
-                              <div className="flex items-baseline gap-1 font-mono">
-                                <span className="text-sm font-bold text-[var(--text-primary)] tabular-nums">
-                                  {v.value}
-                                </span>
-                                {v.unit && <span className="text-[11px] text-[var(--text-secondary)]">{v.unit}</span>}
+                              <div className="text-[11px] text-[var(--text-muted)] font-mono">
+                                {p.patient_code} · {p.gender}
+                                {age !== null ? ` · ${age}t` : ""} ({p.dob})
                               </div>
                             </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
-                          Diễn tiến &amp; ghi chú lâm sàng
-                        </div>
-                        {selectedSoapBlocks ? (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            {selectedSoapBlocks.map((blk, i) => (
-                              <div
-                                key={i}
-                                className={`rounded-lg p-3 text-xs space-y-1 border ${
-                                  blk.tone === "allergy"
-                                    ? "badge-danger"
-                                    : blk.tone === "plan"
-                                    ? "bg-[var(--accent-brand-soft)]/50 border-[var(--accent-brand-border)]"
-                                    : "surface-subtle"
-                                }`}
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-neutral">
-                                    {blk.tag}
-                                  </span>
-                                  <span className="font-semibold text-[var(--text-primary)] truncate">
-                                    {blk.title.replace(/^[^\s-]+\s*-\s*/, "")}
-                                  </span>
-                                </div>
-                                <p className="text-[var(--text-secondary)] leading-relaxed whitespace-pre-line">
-                                  {blk.content}
-                                </p>
-                              </div>
-                            ))}
                           </div>
-                        ) : (
-                          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-                            {selectedRecord.clinical_notes}
-                          </p>
-                        )}
-                      </div>
-
-                      {/* Đơn thuốc lưu thực tế trong CSDL cho bệnh nhân này */}
-                      <div className="border-t border-[var(--border-default)] pt-3.5 space-y-2">
-                        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                          <Pill size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                          Đơn thuốc điện tử ({selectedPatientRx.length})
-                        </div>
-                        {selectedPatientRx.length === 0 ? (
-                          <div className="text-xs text-[var(--text-muted)]">
-                            Chưa có đơn thuốc nào được kê cho bệnh nhân này.
+                        </td>
+                        <td className="py-3.5 px-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {p.blood_type && (
+                              <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-neutral">
+                                <Drop size={10} weight="fill" className="text-[var(--status-danger)] opacity-75" aria-hidden="true" />
+                                {p.blood_type}
+                              </span>
+                            )}
+                            {allergy ? (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded badge-danger max-w-[180px] truncate">
+                                {p.allergies}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-[var(--text-muted)]">Không dị ứng</span>
+                            )}
                           </div>
-                        ) : (
-                          <div className="space-y-2">
-                            {selectedPatientRx.map((rx) => (
-                              <div key={rx.id} className="surface-subtle rounded-lg p-3 text-xs space-y-1">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold text-[var(--text-primary)]">{rx.medication_name}</span>
-                                  <span className="font-mono text-[11px] badge-brand px-2 py-0.5 rounded-md">
-                                    {rx.dosage}
-                                  </span>
-                                </div>
-                                <div className="text-[var(--text-secondary)]">{rx.instructions}</div>
-                                <div className="text-[10px] text-[var(--text-muted)] font-mono flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                                  <span>{rx.doctor_name ? `Kê bởi ${rx.doctor_name}` : `BS #${rx.doctor_user_id}`}</span>
-                                  <span>{new Date(rx.created_at).toLocaleString("vi-VN")}</span>
-                                </div>
-                              </div>
-                            ))}
+                        </td>
+                        <td className="py-3.5 px-3">
+                          <div className="font-mono text-[11px] text-[var(--text-primary)]">{p.phone}</div>
+                          <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                            BHYT: {p.insurance_code || "—"}
                           </div>
-                        )}
-                      </div>
-
-                      {/* Danh sách kết quả xét nghiệm cận lâm sàng từ DB thật */}
-                      <div className="border-t border-[var(--border-default)] pt-4 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                            <Flask size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                            Kết quả xét nghiệm cận lâm sàng ({selectedPatientLabs.length})
+                        </td>
+                        <td className="py-3.5 px-3">
+                          <div className="font-semibold text-[var(--accent-brand-text)]">
+                            {p.department_name || "—"}
                           </div>
-                          {canCreateLab && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLabPatientId(selectedRecord.patient_id);
-                                setLabModalOpen(true);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] hover:text-[var(--accent-brand-text)] cursor-pointer"
-                            >
-                              <Plus size={12} weight="bold" aria-hidden="true" />
-                              Nhập kết quả
-                            </button>
+                          <div className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1">
+                            {p.assigned_doctor_names && p.assigned_doctor_names.length > 0 ? (
+                              <>
+                                <Stethoscope size={11} aria-hidden="true" />
+                                {p.assigned_doctor_names[0]}
+                              </>
+                            ) : (
+                              <span className="text-[var(--text-muted)]">Chưa gán bác sĩ</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-3 max-w-[240px]">
+                          {latest ? (
+                            <div>
+                              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded badge-brand mr-1.5">
+                                {latest.icd10_code}
+                              </span>
+                              <span className="text-[var(--text-primary)] font-medium">{latest.diagnosis}</span>
+                            </div>
+                          ) : (
+                            <span className="text-[var(--text-muted)]">Chưa có bệnh án</span>
                           )}
-                        </div>
-
-                        {selectedPatientLabs.length === 0 ? (
-                          <div className="text-xs text-[var(--text-muted)]">
-                            Chưa có phiếu xét nghiệm cận lâm sàng cho bệnh nhân này.
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            {selectedPatientLabs.map((lab) => (
-                              <div key={lab.id} className="surface-subtle rounded-lg p-3.5 text-xs space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold text-[var(--text-primary)]">{lab.test_name}</span>
-                                  <span className="font-mono text-[11px] text-[var(--text-muted)]">Lab #{lab.id}</span>
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                  <div>
-                                    <span className="text-[var(--text-muted)]">Kết quả: </span>
-                                    <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                      {lab.result_value}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[var(--text-muted)]">Tham chiếu: </span>
-                                    <span className="font-mono text-[var(--text-secondary)]">
-                                      {lab.reference_range}
-                                    </span>
-                                  </div>
-                                </div>
-                                <div className="text-[var(--text-secondary)]">
-                                  <span className="font-semibold text-[var(--text-primary)]">Nhận định: </span>
-                                  {lab.interpretation}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </motion.div>
-              ) : (
-                <div className="py-16 text-center text-xs text-[var(--text-muted)]">
-                  Chọn một hồ sơ bệnh án ở cột bên trái để xem chi tiết lâm sàng.
-                </div>
-              )}
-            </AnimatePresence>
-          </div>
-        </div>
-      ) : (
-        /* SUBVIEW 2: DANH BẠ BỆNH NHÂN */
-        <div className="surface-card rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Users size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-              <h2 className="text-xs font-semibold text-[var(--text-primary)]">Danh bạ bệnh nhân trong phạm vi quyền</h2>
+                        </td>
+                        <td className="py-3.5 px-5 text-right">
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] group-hover:bg-[var(--accent-brand)] group-hover:text-white group-hover:border-[var(--accent-brand)] transition-colors whitespace-nowrap">
+                            Mở ({recN})
+                            <ArrowRight size={11} weight="bold" aria-hidden="true" />
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-              {filteredPatients.length} bệnh nhân
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-[var(--bg-subtle)] border-b border-[var(--border-default)] text-[var(--text-secondary)]">
-                <tr>
-                  <th className="py-2.5 px-4 font-semibold">Mã BN</th>
-                  <th className="py-2.5 px-4 font-semibold">Họ và tên</th>
-                  <th className="py-2.5 px-4 font-semibold">Ngày sinh</th>
-                  <th className="py-2.5 px-4 font-semibold">Giới tính</th>
-                  <th className="py-2.5 px-4 font-semibold">Điện thoại</th>
-                  <th className="py-2.5 px-4 font-semibold">CCCD (ẩn)</th>
-                  <th className="py-2.5 px-4 font-semibold">Khoa điều trị</th>
-                  <th className="py-2.5 px-4 font-semibold text-right">Hồ sơ</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-default)]">
-                {filteredPatients.map((p) => {
-                  const ptRecordCount = records.filter((r) => r.patient_id === p.id).length;
-                  return (
-                    <tr
-                      key={p.id}
-                      onClick={() => handleDrillDownPatient(p)}
-                      className="hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                    >
-                      <td className="py-2.5 px-4 font-mono font-semibold text-[var(--text-primary)]">{p.patient_code}</td>
-                      <td className="py-2.5 px-4 font-medium text-[var(--text-primary)]">{p.full_name}</td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-[var(--text-secondary)]">{p.dob}</td>
-                      <td className="py-2.5 px-4 text-[var(--text-secondary)]">{p.gender}</td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-[var(--text-secondary)]">{p.phone}</td>
-                      <td className="py-2.5 px-4 font-mono text-[var(--text-muted)]">{p.national_id_masked}</td>
-                      <td className="py-2.5 px-4 text-[var(--text-secondary)]">{p.department_name || "—"}</td>
-                      <td className="py-2.5 px-4 text-right">
-                        <span className="inline-flex items-center gap-1 rounded-md badge-brand px-2 py-0.5 text-[11px] font-semibold">
-                          {ptRecordCount} bệnh án
-                          <ArrowRight size={11} weight="bold" aria-hidden="true" />
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+          )}
+        </section>
       )}
 
-      {/* MODAL LẬP HỒ SƠ BỆNH ÁN CHUẨN EMR (2 CỘT, SINH HIỆU SỐ, ICD-10, SOAP) */}
+      {/* ================= CÁC MODAL LÂM SÀNG ================= */}
       <CreateRecordModal
         open={newRecModalOpen}
         patients={patients}
@@ -1273,17 +1100,16 @@ export function EhrWorkspace({
         onSubmit={handleCreateRecordSubmit}
       />
 
-      {/* MODAL KÊ ĐƠN THUỐC ĐIỆN TỬ CHUYÊN SÂU */}
       <CreatePrescriptionModal
         open={rxModalOpen}
         patients={patients}
+        existingPrescriptions={prescriptions}
         defaultPatientId={rxPatientId}
         saving={savingRx}
         onClose={() => setRxModalOpen(false)}
         onSubmit={handleCreatePrescriptionSubmit}
       />
 
-      {/* MODAL NHẬP KẾT QUẢ XÉT NGHIỆM CẬN LÂM SÀNG (M3) */}
       <CreateLabResultModal
         open={labModalOpen}
         patients={patients}
@@ -1291,22 +1117,6 @@ export function EhrWorkspace({
         saving={savingLab}
         onClose={() => setLabModalOpen(false)}
         onSubmit={handleCreateLabResultSubmit}
-      />
-
-      {/* HỘP THOẠI XÁC NHẬN CHỐT BỆNH ÁN (FINALIZE — KHÓA CHỈNH SỬA) */}
-      <ConfirmDialog
-        open={Boolean(finalizeTarget)}
-        title={finalizeTarget ? `Chốt hồ sơ bệnh án #${finalizeTarget.id}?` : "Chốt bệnh án?"}
-        description={
-          finalizeTarget
-            ? `Hồ sơ bệnh án của ${finalizeTarget.patient_name} (${finalizeTarget.icd10_code}) sẽ chuyển sang trạng thái FINALIZED và khóa chỉnh sửa đối với Bác sĩ/Điều dưỡng theo quy chuẩn bệnh án điện tử.`
-            : ""
-        }
-        confirmLabel="Chốt & Khóa bệnh án"
-        danger={false}
-        busy={finalizing}
-        onConfirm={() => void handleConfirmFinalizeRecord()}
-        onCancel={() => setFinalizeTarget(null)}
       />
 
       {/* MODAL XUẤT HỒ SƠ TOÀN VIỆN (ADMIN) */}

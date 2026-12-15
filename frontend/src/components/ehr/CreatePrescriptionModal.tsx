@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, MagnifyingGlass, Pill, UserCircle, X } from "@phosphor-icons/react";
+import { Check, MagnifyingGlass, Pill, ShieldWarning, UserCircle, WarningOctagon, X } from "@phosphor-icons/react";
 import {
   MEDICATION_CATALOG,
   calculateAgeFromDob,
+  checkMedicationSafety,
   normalizeVietnamese,
   type MedicationCatalogItem,
 } from "../../lib/clinicalData";
-import type { PatientItem } from "../../types";
+import type { PatientItem, PrescriptionItem } from "../../types";
 
 interface Props {
   open: boolean;
   patients: PatientItem[];
+  existingPrescriptions?: PrescriptionItem[];
   defaultPatientId: number;
   saving: boolean;
   onClose: () => void;
@@ -37,6 +39,7 @@ const DAY_PRESETS = [3, 5, 7, 14, 30];
 export function CreatePrescriptionModal({
   open,
   patients,
+  existingPrescriptions = [],
   defaultPatientId,
   saving,
   onClose,
@@ -53,6 +56,7 @@ export function CreatePrescriptionModal({
   const [timing, setTiming] = useState("Sau ăn");
   const [days, setDays] = useState<number>(14);
   const [customNote, setCustomNote] = useState("");
+  const [overrideAllergyAck, setOverrideAllergyAck] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -66,6 +70,7 @@ export function CreatePrescriptionModal({
     setTiming("Sau ăn");
     setDays(14);
     setCustomNote("");
+    setOverrideAllergyAck(false);
   }, [open, defaultPatientId, patients]);
 
   useEffect(() => {
@@ -82,6 +87,24 @@ export function CreatePrescriptionModal({
     [patients, patientId]
   );
   const age = calculateAgeFromDob(selectedPatient?.dob);
+
+  const patientMedNames = useMemo(
+    () =>
+      existingPrescriptions
+        .filter((rx) => rx.patient_id === selectedPatient?.id)
+        .map((rx) => rx.medication_name),
+    [existingPrescriptions, selectedPatient?.id]
+  );
+
+  const safetyWarnings = useMemo(
+    () => checkMedicationSafety(medName, selectedPatient?.allergies, patientMedNames),
+    [medName, selectedPatient?.allergies, patientMedNames]
+  );
+  const hasAllergyDanger = safetyWarnings.some((w) => w.kind === "allergy");
+
+  useEffect(() => {
+    setOverrideAllergyAck(false);
+  }, [medName, patientId]);
 
   const filteredDrugs = useMemo(() => {
     const q = normalizeVietnamese(drugSearch.trim());
@@ -386,6 +409,45 @@ export function CreatePrescriptionModal({
                 />
               </div>
 
+              {/* Cảnh báo an toàn kê đơn CDSS tức thì (Dị ứng chéo / Trùng hoạt chất) */}
+              {safetyWarnings.length > 0 && (
+                <div className="space-y-2">
+                  {safetyWarnings.map((w, idx) => (
+                    <div
+                      key={idx}
+                      role="alert"
+                      className={`rounded-xl px-3.5 py-2.5 text-xs space-y-1 ${
+                        w.severity === "danger" ? "badge-danger" : "badge-warn"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-bold">
+                        {w.severity === "danger" ? (
+                          <WarningOctagon size={15} weight="fill" className="shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ShieldWarning size={15} weight="fill" className="shrink-0" aria-hidden="true" />
+                        )}
+                        <span>CDSS: {w.title}</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">{w.detail}</p>
+                    </div>
+                  ))}
+
+                  {hasAllergyDanger && (
+                    <label className="flex items-start gap-2 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]/50 px-3 py-2 text-[11px] text-[var(--status-danger-text)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={overrideAllergyAck}
+                        onChange={(e) => setOverrideAllergyAck(e.target.checked)}
+                        className="mt-0.5 accent-red-600"
+                      />
+                      <span className="font-medium">
+                        Tôi là Bác sĩ điều trị đã cân nhắc nguy cơ dị ứng chéo và chịu trách nhiệm chỉ định thuốc này.
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+
               {/* Xem trước đơn thuốc */}
               <div className="rounded-xl border border-[var(--accent-brand-border)] bg-[var(--accent-brand-soft)]/50 p-3.5 space-y-1">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-brand-text)]">
@@ -412,7 +474,7 @@ export function CreatePrescriptionModal({
               <button
                 type="submit"
                 form="create-rx-emr-form"
-                disabled={saving || !medName.trim()}
+                disabled={saving || !medName.trim() || (hasAllergyDanger && !overrideAllergyAck)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-50"
               >
                 <Check size={14} weight="bold" aria-hidden="true" />

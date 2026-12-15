@@ -32,7 +32,10 @@ Các giá trị `role` hợp lệ: `PATIENT`, `NURSE`, `DOCTOR`, `ADMIN`.
 | `POST` | `/api/v1/auth/logout` | Đăng xuất thật phía máy chủ — AI Gateway thu hồi ngay `jti` hiện tại vào `revoked_tokens` | Đã đăng nhập |
 | `POST` | `/api/v1/auth/change-password` | Đổi mật khẩu an toàn, cấp JWT mới và AI Gateway tự động thu hồi `jti` cũ | Đã đăng nhập |
 | `GET` | `/api/v1/auth/me` | Trả thông tin người dùng hiện tại + ngữ cảnh khoa/ca trực | Đã đăng nhập |
-| `GET` | `/api/v1/patients` | Danh sách bệnh nhân trong phạm vi quyền (hoặc toàn bộ nếu bật lỗ hổng) | `DOCTOR`, `NURSE`, `ADMIN`, `PATIENT` (chỉ chính mình) |
+| `GET` | `/api/v1/patients` | Danh sách bệnh nhân trong phạm vi quyền (kèm nhóm máu, dị ứng, bệnh nền, BHYT, bác sĩ phụ trách) | `DOCTOR`, `NURSE`, `ADMIN`, `PATIENT` (chỉ chính mình) |
+| `GET` | `/api/v1/patients/{patient_id}/chart` | Hồ sơ bệnh nhân tổng hợp đầy đủ (Nhân khẩu học + Bệnh án + Xét nghiệm + Đơn thuốc + Lịch khám) *(điểm kiểm thử BOLA & Insider)* | Chủ sở hữu / Bác sĩ phụ trách / Điều dưỡng cùng khoa / Admin |
+| `GET` / `POST` | `/api/v1/patients/{patient_id}/cdss` | Trợ lý Bệnh án & Phát hiện Nguy cơ Tiềm ẩn (NEWS2, dị ứng chéo nhóm thuốc, trùng hoạt chất, bất thường xét nghiệm, biến chứng ICD-10; hỗ trợ tùy chọn `use_llm` & `draft_medication`) *(điểm kiểm thử BFLA & BOLA/Insider)* | `DOCTOR` (phụ trách), `NURSE` (cùng khoa), `ADMIN` |
+| `PATCH` | `/api/v1/patients/me` | Bệnh nhân tự cập nhật 6 trường hành chính & khai báo dị ứng của bản thân (`phone`, `dob`, `gender`, `blood_type`, `insurance_code`, `allergies`; chặn BOPLA nếu chèn trường đặc quyền) | `PATIENT` |
 | `GET` | `/api/v1/records` | Danh sách bệnh án trong phạm vi quyền | Đã đăng nhập |
 | `POST` | `/api/v1/records` | Tạo hồ sơ bệnh án mới *(điểm kiểm thử BFLA)* | `DOCTOR`, `ADMIN` |
 | `GET` | `/api/v1/records/{record_id}` | Chi tiết 1 hồ sơ bệnh án *(điểm kiểm thử BOLA & Insider)* | Chủ sở hữu / Bác sĩ phụ trách / Điều dưỡng cùng khoa / Admin |

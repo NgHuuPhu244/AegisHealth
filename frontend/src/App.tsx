@@ -6,10 +6,13 @@ import {
   ChartBar,
   ClipboardText,
   FileText,
+  Flask,
   GlobeHemisphereEast,
+  Heartbeat,
   Key,
   List,
   Moon,
+  Pill,
   Pulse,
   SidebarSimple,
   SignOut,
@@ -45,13 +48,14 @@ type ThemeMode = "light" | "dark";
 const THEME_STORAGE_KEY = "aegishealth_theme";
 const SIDEBAR_STORAGE_KEY = "aegishealth_sidebar_collapsed";
 const VALID_SOC_TABS: SocSubTab[] = ["live", "sessions", "analytics", "reports"];
-const VALID_EHR_TABS: EhrSubView[] = ["records", "patients", "appointments", "admin"];
+const VALID_EHR_TABS: EhrSubView[] = ["records", "patients", "prescriptions", "labs", "appointments", "admin"];
 
 interface ParsedRoute {
   authMode: AuthMode;
   view: ActiveView | null;
   socTab: SocSubTab;
   ehrTab: EhrSubView;
+  patientId: number | null;
 }
 
 function readUrlState(): ParsedRoute {
@@ -73,7 +77,10 @@ function readUrlState(): ParsedRoute {
   const ehrTab: EhrSubView =
     rawTab && VALID_EHR_TABS.includes(rawTab as EhrSubView) ? (rawTab as EhrSubView) : "records";
 
-  return { authMode, view, socTab, ehrTab };
+  const rawPatient = params.get("patient");
+  const parsedPid = rawPatient && /^\d+$/.test(rawPatient) ? Number(rawPatient) : null;
+
+  return { authMode, view, socTab, ehrTab, patientId: parsedPid };
 }
 
 function writeAuthUrl(authMode: AuthMode) {
@@ -83,10 +90,20 @@ function writeAuthUrl(authMode: AuthMode) {
   }
 }
 
-function writeWorkspaceUrl(view: ActiveView, socTab: SocSubTab, ehrTab: EhrSubView) {
+function writeWorkspaceUrl(
+  view: ActiveView,
+  socTab: SocSubTab,
+  ehrTab: EhrSubView,
+  patientId: number | null,
+  isPatientRole = false
+) {
   const targetPath = view === "soc" ? "/soc" : "/ehr";
   const targetTab = view === "soc" ? socTab : ehrTab;
-  const targetUrl = `${targetPath}?tab=${targetTab}`;
+  const patientSuffix =
+    !isPatientRole && view === "ehr" && (ehrTab === "records" || ehrTab === "patients") && patientId
+      ? `&patient=${patientId}`
+      : "";
+  const targetUrl = `${targetPath}?tab=${targetTab}${patientSuffix}`;
   if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
     window.history.replaceState({}, "", targetUrl);
   }
@@ -111,6 +128,17 @@ const EHR_NAV_ITEMS: Array<{
   { id: "admin", label: "Quản trị Bệnh viện", Icon: UserGear, adminOnly: true },
 ];
 
+const PATIENT_NAV_ITEMS: Array<{
+  id: EhrSubView;
+  label: string;
+  Icon: typeof FileText;
+}> = [
+  { id: "records", label: "Hồ sơ Sức khỏe", Icon: Heartbeat },
+  { id: "prescriptions", label: "Đơn thuốc điện tử", Icon: Pill },
+  { id: "labs", label: "Kết quả Xét nghiệm", Icon: Flask },
+  { id: "appointments", label: "Lịch khám của tôi", Icon: CalendarBlank },
+];
+
 function AppShell() {
   const { pushToast } = useToast();
   const initialRoute = readUrlState();
@@ -128,6 +156,7 @@ function AppShell() {
   });
   const [socTab, setSocTab] = useState<SocSubTab>(initialRoute.socTab);
   const [ehrTab, setEhrTab] = useState<EhrSubView>(initialRoute.ehrTab);
+  const [selectedPatientId, setSelectedPatientId] = useState<number | null>(initialRoute.patientId);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
   });
@@ -152,9 +181,18 @@ function AppShell() {
 
   const isAuthenticated = Boolean(token && user);
   const isAdmin = user?.role === "ADMIN";
+  const isPatient = user?.role === "PATIENT";
   const effectiveView: ActiveView = isAdmin ? activeView : "ehr";
-  const effectiveEhrTab: EhrSubView = !isAdmin && ehrTab === "admin" ? "records" : ehrTab;
-  const visibleEhrNavItems = EHR_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+  const effectiveEhrTab: EhrSubView = isPatient
+    ? ehrTab === "patients" || ehrTab === "admin"
+      ? "records"
+      : ehrTab
+    : ehrTab === "prescriptions" || ehrTab === "labs" || (!isAdmin && ehrTab === "admin")
+    ? "records"
+    : ehrTab;
+  const visibleEhrNavItems = isPatient
+    ? PATIENT_NAV_ITEMS
+    : EHR_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -208,13 +246,17 @@ function AppShell() {
       return;
     }
 
-    writeWorkspaceUrl(effectiveView, socTab, effectiveEhrTab);
+    writeWorkspaceUrl(effectiveView, socTab, effectiveEhrTab, selectedPatientId, isPatient);
     const title =
       effectiveView === "soc"
         ? SOC_NAV_ITEMS.find((i) => i.id === socTab)?.label ?? "Trung tâm SOC AI"
+        : isPatient
+        ? PATIENT_NAV_ITEMS.find((i) => i.id === effectiveEhrTab)?.label ?? "Sổ sức khỏe cá nhân"
+        : selectedPatientId && (effectiveEhrTab === "records" || effectiveEhrTab === "patients")
+        ? "Trang Hồ sơ Bệnh nhân"
         : EHR_NAV_ITEMS.find((i) => i.id === effectiveEhrTab)?.label ?? "Cổng Hồ sơ Y tế";
     document.title = `${title} · AegisHealth`;
-  }, [isAuthenticated, authMode, effectiveView, socTab, effectiveEhrTab]);
+  }, [isAuthenticated, authMode, effectiveView, socTab, effectiveEhrTab, selectedPatientId, isPatient]);
 
   useEffect(() => {
     function onPopState() {
@@ -225,6 +267,7 @@ function AppShell() {
       }
       setSocTab(next.socTab);
       setEhrTab(next.ehrTab);
+      setSelectedPatientId(next.patientId);
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -247,6 +290,7 @@ function AppShell() {
     saveAuthSession(nextToken, nextUser);
     setToken(nextToken);
     setUser(nextUser);
+    setSelectedPatientId(nextUser.role === "PATIENT" ? nextUser.patient_id ?? null : null);
     setMobileMenuOpen(false);
     if (nextUser.role === "ADMIN") {
       setActiveView("soc");
@@ -285,6 +329,7 @@ function AppShell() {
     clearAuthSession();
     setToken(null);
     setUser(null);
+    setSelectedPatientId(null);
     setAuthMode("signin");
     setMobileMenuOpen(false);
     setPwdModalOpen(false);
@@ -343,6 +388,7 @@ function AppShell() {
     if (tab === "admin" && !isAdmin) return;
     setActiveView("ehr");
     setEhrTab(tab);
+    setSelectedPatientId(user?.role === "PATIENT" ? user.patient_id ?? null : null);
     setMobileMenuOpen(false);
   }
 
@@ -374,26 +420,35 @@ function AppShell() {
   const pageTitle =
     effectiveView === "soc"
       ? SOC_NAV_ITEMS.find((i) => i.id === socTab)?.label ?? "Trung tâm SOC AI"
+      : isPatient
+      ? PATIENT_NAV_ITEMS.find((i) => i.id === effectiveEhrTab)?.label ?? "Hồ sơ Sức khỏe"
+      : selectedPatientId && (effectiveEhrTab === "records" || effectiveEhrTab === "patients")
+      ? "Trang Hồ sơ Bệnh nhân"
       : EHR_NAV_ITEMS.find((i) => i.id === effectiveEhrTab)?.label ?? "Cổng Hồ sơ Y tế";
-  const sectionLabel = effectiveView === "soc" ? "Trung tâm SOC AI" : "Cổng Hồ sơ Y tế";
+  const sectionLabel =
+    effectiveView === "soc"
+      ? "Trung tâm SOC AI"
+      : isPatient
+      ? "Sổ sức khỏe cá nhân"
+      : "Cổng Hồ sơ Y tế";
 
   function renderSidebarContent(isMobileDrawer: boolean) {
     const compact = !isMobileDrawer && sidebarCollapsed;
     return (
       <div className="flex flex-col h-full">
-        {/* Đầu thanh bên: căn thẳng hàng 52px với topbar — Sáng hòa nền sạch sẽ, Tối hiện ánh halftone */}
+        {/* Đầu Obsidian Rail: căn thẳng hàng 52px với topbar + chữ thương hiệu sáng & ánh halftone dịu */}
         <div
-          className={`sidebar-brand-zone shrink-0 h-[52px] border-b border-[var(--border-default)] flex items-center ${
-            compact ? "justify-center px-2" : "justify-between px-3.5 gap-2"
+          className={`sidebar-brand-zone shrink-0 h-[52px] border-b border-[var(--rail-border)] flex items-center ${
+            compact ? "justify-center px-2" : "justify-between px-4 gap-2"
           }`}
         >
           {compact ? (
             <button
               type="button"
               onClick={() => setSidebarCollapsed(false)}
-              title="aegishealth✦ — Mở rộng thanh bên"
+              title="aegishealth✦ · Mở rộng thanh bên"
               aria-label="Mở rộng thanh bên"
-              className="relative z-10 h-9 w-9 rounded-lg border border-transparent hover:border-[var(--accent-brand-border)] hover:bg-[var(--accent-brand-soft)] flex items-center justify-center cursor-pointer transition-colors"
+              className="relative z-10 h-9 w-9 rounded-lg border border-transparent hover:border-[var(--rail-active-border)] hover:bg-[var(--rail-active-bg)] flex items-center justify-center cursor-pointer transition-colors"
             >
               <BrandWordmark compact tone="auto" />
             </button>
@@ -407,7 +462,7 @@ function AppShell() {
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
                   aria-label="Đóng trình đơn"
-                  className="relative z-10 rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+                  className="relative z-10 rounded-md p-1.5 text-[var(--rail-muted)] hover:text-[var(--rail-text-strong)] hover:bg-[var(--rail-hover)] cursor-pointer transition-colors"
                 >
                   <X size={15} weight="bold" aria-hidden="true" />
                 </button>
@@ -417,7 +472,7 @@ function AppShell() {
                   onClick={() => setSidebarCollapsed(true)}
                   title="Thu gọn thanh bên"
                   aria-label="Thu gọn thanh bên"
-                  className="relative z-10 rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
+                  className="relative z-10 rounded-md p-1.5 text-[var(--rail-muted)] hover:text-[var(--rail-text-strong)] hover:bg-[var(--rail-hover)] cursor-pointer transition-colors"
                 >
                   <SidebarSimple size={15} weight="duotone" aria-hidden="true" />
                 </button>
@@ -427,11 +482,11 @@ function AppShell() {
         </div>
 
         {/* Điều hướng phân quyền chuẩn thực tế: ADMIN thấy SOC + EHR, vai trò khác chỉ thấy EHR */}
-        <nav aria-label="Điều hướng hệ thống" className="flex-1 overflow-y-auto p-2.5 space-y-5">
+        <nav aria-label="Điều hướng hệ thống" className="flex-1 overflow-y-auto px-2.5 py-4 space-y-6">
           {isAdmin && (
             <div className="space-y-1">
               {!compact && (
-                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--rail-muted)]">
                   Trung tâm SOC AI
                 </div>
               )}
@@ -447,15 +502,16 @@ function AppShell() {
                       compact ? "justify-center" : ""
                     } ${
                       active
-                        ? "text-[var(--accent-brand-text)] font-semibold"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                        ? "text-[var(--rail-active-text)] font-semibold"
+                        : "text-[var(--rail-text)] hover:text-[var(--rail-text-strong)] hover:bg-[var(--rail-hover)]"
                     }`}
                   >
                     {active && (
                       <motion.span
                         layoutId={isMobileDrawer ? "mobile-nav-active" : "sidebar-nav-active"}
                         transition={{ type: "spring", stiffness: 450, damping: 35 }}
-                        className="absolute inset-0 rounded-lg bg-[var(--accent-brand-soft)] border border-[var(--accent-brand-border)]"
+                        style={{ boxShadow: "var(--rail-active-shadow)" }}
+                        className="absolute inset-0 rounded-lg bg-[var(--rail-active-bg)] border border-[var(--rail-active-border)]"
                       />
                     )}
                     <Icon
@@ -471,11 +527,11 @@ function AppShell() {
             </div>
           )}
 
-          {/* Nhóm Cổng Hồ sơ Y tế */}
-          <div className={`space-y-1 ${isAdmin ? "pt-2 border-t border-[var(--border-default)]" : ""}`}>
+          {/* Nhóm Cổng Hồ sơ Y tế / Sổ sức khỏe Bệnh nhân */}
+          <div className={`space-y-1 ${isAdmin ? "pt-3 border-t border-[var(--rail-border)]" : ""}`}>
             {!compact && (
-              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Cổng Bệnh viện (EHR)
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--rail-muted)]">
+                {isPatient ? "Sổ sức khỏe cá nhân" : "Cổng Bệnh viện (EHR)"}
               </div>
             )}
             {visibleEhrNavItems.map(({ id, label, Icon }) => {
@@ -490,15 +546,16 @@ function AppShell() {
                     compact ? "justify-center" : ""
                   } ${
                     active
-                      ? "text-[var(--accent-brand-text)] font-semibold"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                      ? "text-[var(--rail-active-text)] font-semibold"
+                      : "text-[var(--rail-text)] hover:text-[var(--rail-text-strong)] hover:bg-[var(--rail-hover)]"
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId={isMobileDrawer ? "mobile-nav-active" : "sidebar-nav-active"}
                       transition={{ type: "spring", stiffness: 450, damping: 35 }}
-                      className="absolute inset-0 rounded-lg bg-[var(--accent-brand-soft)] border border-[var(--accent-brand-border)]"
+                      style={{ boxShadow: "var(--rail-active-shadow)" }}
+                      className="absolute inset-0 rounded-lg bg-[var(--rail-active-bg)] border border-[var(--rail-active-border)]"
                     />
                   )}
                   <Icon
@@ -514,15 +571,15 @@ function AppShell() {
           </div>
         </nav>
 
-        {/* Chân thanh bên: LAN Gateway & Theme */}
-        <div className="p-2.5 border-t border-[var(--border-default)] space-y-1.5">
+        {/* Chân thanh điều hướng: LAN Gateway & Theme */}
+        <div className="p-2.5 border-t border-[var(--rail-border)] space-y-1.5">
           {compact && !isMobileDrawer && (
             <button
               type="button"
               onClick={() => setSidebarCollapsed(false)}
               title="Mở rộng thanh bên"
               aria-label="Mở rộng thanh bên"
-              className="w-full flex items-center justify-center rounded-lg p-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+              className="w-full flex items-center justify-center rounded-lg p-2 text-[var(--rail-muted)] hover:text-[var(--rail-text-strong)] hover:bg-[var(--rail-hover)] cursor-pointer"
             >
               <SidebarSimple size={17} weight="duotone" aria-hidden="true" />
             </button>
@@ -535,7 +592,7 @@ function AppShell() {
               setGatewayModalOpen(true);
             }}
             title={`AI Gateway: ${gatewayUrl}`}
-            className={`w-full flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-mono text-[var(--text-secondary)] hover:border-[var(--accent-brand)] hover:text-[var(--text-primary)] cursor-pointer ${
+            className={`w-full flex items-center gap-2 rounded-lg border border-[var(--rail-border)] bg-[var(--rail-surface)] px-2.5 py-1.5 text-[11px] font-mono text-[var(--rail-text)] hover:border-[var(--accent-brand-border)] hover:text-[var(--rail-text-strong)] cursor-pointer transition-colors ${
               compact ? "justify-center" : ""
             }`}
           >
@@ -552,14 +609,14 @@ function AppShell() {
             type="button"
             onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
             title={theme === "light" ? "Chuyển sang chế độ tối SOC" : "Chuyển sang chế độ sáng Clinical"}
-            className={`w-full flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer ${
+            className={`w-full flex items-center gap-2 rounded-lg border border-[var(--rail-border)] bg-transparent px-2.5 py-1.5 text-xs font-medium text-[var(--rail-muted)] hover:text-[var(--rail-text-strong)] hover:bg-[var(--rail-hover)] cursor-pointer transition-colors ${
               compact ? "justify-center" : ""
             }`}
           >
             {theme === "light" ? (
               <Moon size={15} weight="duotone" className="shrink-0" aria-hidden="true" />
             ) : (
-              <Sun size={15} weight="duotone" className="shrink-0" aria-hidden="true" />
+              <Sun size={15} weight="duotone" className="shrink-0 text-amber-300" aria-hidden="true" />
             )}
             {!compact && <span>{theme === "light" ? "Chế độ tối SOC" : "Chế độ sáng Clinical"}</span>}
           </button>
@@ -610,10 +667,10 @@ function AppShell() {
               Bỏ qua điều hướng tới nội dung chính
             </a>
 
-            {/* Desktop Left Sidebar */}
+            {/* Desktop Left Navigation Rail (Porcelain Sáng / Obsidian Tối đồng bộ) */}
             <aside
-              className={`hidden lg:flex flex-col shrink-0 sticky top-0 h-[100dvh] bg-[var(--bg-surface)] border-r border-[var(--border-default)] transition-[width] duration-200 ${
-                sidebarCollapsed ? "w-[68px]" : "w-[228px]"
+              className={`hidden lg:flex flex-col shrink-0 sticky top-0 h-[100dvh] nav-rail transition-[width] duration-200 ${
+                sidebarCollapsed ? "w-[68px]" : "w-[232px]"
               }`}
             >
               {renderSidebarContent(false)}
@@ -628,14 +685,14 @@ function AppShell() {
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     onClick={() => setMobileMenuOpen(false)}
-                    className="absolute inset-0 bg-slate-950/55"
+                    className="absolute inset-0 bg-slate-950/60"
                   />
                   <motion.aside
-                    initial={{ x: -240 }}
+                    initial={{ x: -244 }}
                     animate={{ x: 0 }}
-                    exit={{ x: -240 }}
+                    exit={{ x: -244 }}
                     transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                    className="relative z-10 w-[240px] h-full bg-[var(--bg-surface)] border-r border-[var(--border-default)]"
+                    className="relative z-10 w-[244px] h-full nav-rail"
                   >
                     {renderSidebarContent(true)}
                   </motion.aside>
@@ -646,7 +703,7 @@ function AppShell() {
             {/* Vùng làm việc chính bên phải */}
             <div className="flex-1 min-w-0 flex flex-col">
               {/* Topbar ngữ cảnh siêu mỏng 52px */}
-              <header className="sticky top-0 z-30 h-[52px] bg-[var(--bg-surface)]/95 backdrop-blur-xs border-b border-[var(--border-default)] px-4 sm:px-5 flex items-center justify-between gap-3">
+              <header className="sticky top-0 z-30 h-[52px] bg-[var(--bg-surface)]/90 backdrop-blur-md border-b border-[var(--border-default)] px-4 sm:px-6 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
@@ -730,7 +787,7 @@ function AppShell() {
               </header>
 
               {/* Nội dung chính với chuyển cảnh crossfade mượt */}
-              <main id="main-content" className="flex-1 w-full max-w-[1520px] mx-auto px-4 sm:px-5 py-4">
+              <main id="main-content" className="flex-1 w-full max-w-[1520px] mx-auto px-4 sm:px-6 py-5">
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={effectiveView}
@@ -752,6 +809,8 @@ function AppShell() {
                         token={token}
                         user={user}
                         subView={effectiveEhrTab}
+                        selectedPatientId={selectedPatientId}
+                        onSelectPatient={setSelectedPatientId}
                         onSubViewChange={navigateEhr}
                         onSessionRevoked={handleSessionRevoked}
                       />

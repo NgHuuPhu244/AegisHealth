@@ -47,6 +47,12 @@ class Patient(Base):
     gender: Mapped[str] = mapped_column(String(16), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     national_id_masked: Mapped[str] = mapped_column(String(32), nullable=False)
+    blood_type: Mapped[str] = mapped_column(String(24), default="Chưa xác định", nullable=False)
+    allergies: Mapped[str] = mapped_column(String(255), default="Chưa ghi nhận dị ứng thuốc", nullable=False)
+    chronic_conditions: Mapped[str] = mapped_column(
+        String(255), default="Chưa ghi nhận bệnh nền mạn tính", nullable=False
+    )
+    insurance_code: Mapped[str] = mapped_column(String(40), default="Đang cập nhật", nullable=False)
     department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True, nullable=True)
 

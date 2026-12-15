@@ -692,4 +692,84 @@ def test_dynamic_abac_zero_second_cache_invalidation_on_assignment():
         assert ev_revoked["features"]["unassigned_patient_access"] == 1
 
 
+def test_patient_chart_endpoint_allowed_for_owner_and_blocks_bola_at_gateway():
+    """AI Gateway cho phép ALLOW (0% FP) khi bác sĩ/bệnh nhân mở đúng trang hồ sơ, và chặn cứng 403 BOLA_IDOR khi bệnh nhân đọc trang người khác."""
+    with _make_client(mode="ENFORCE", clock_hour=10) as client:
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+
+        # 1. Bác sĩ mở trang bệnh nhân phụ trách (#1) -> 200 ALLOW
+        doc_ok = client.get("/api/v1/patients/1/chart", headers=doc_h)
+        assert doc_ok.status_code == 200, doc_ok.text
+        assert doc_ok.headers["X-Aegis-Decision"] == "ALLOW"
+
+        # 2. Bệnh nhân #1 mở trang chính mình -> 200 ALLOW
+        pt_ok = client.get("/api/v1/patients/1/chart", headers=pt_h)
+        assert pt_ok.status_code == 200, pt_ok.text
+        assert pt_ok.headers["X-Aegis-Decision"] == "ALLOW"
+
+        # 3. Bệnh nhân #1 cố mở trang BN #2 -> AI Gateway chặn ngay 403 BOLA_IDOR!
+        pt_bola = client.get("/api/v1/patients/2/chart", headers=pt_h)
+        assert pt_bola.status_code == 403
+        assert pt_bola.headers["X-Aegis-Class"] == "BOLA_IDOR"
+
+
+def test_gateway_patient_self_profile_normal_and_bopla_block():
+    """AI Gateway cho phép bệnh nhân tự cập nhật thông tin cá nhân hợp lệ (ALLOW, 0% FP) và chặn 403 BOPLA nếu chèn trường đặc quyền."""
+    with _make_client(mode="ENFORCE", clock_hour=10) as client:
+        client.patch("/gateway/policy", json={"auto_revoke_threshold": 99.5})
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+
+        # 1. Payload whitelist sạch -> 200 ALLOW (NORMAL)
+        ok_res = client.patch(
+            "/api/v1/patients/me",
+            headers=pt_h,
+            json={
+                "phone": "0901-222-333",
+                "allergies": "Penicillin (nổi mề đay toàn thân năm 2021)",
+            },
+        )
+        assert ok_res.status_code == 200, ok_res.text
+        assert ok_res.headers["X-Aegis-Decision"] == "ALLOW"
+        assert ok_res.headers["X-Aegis-Class"] == "NORMAL"
+
+        # 2. Chèn trường đặc quyền role / department_id -> AI Gateway chặn ngay 403 BOPLA_MASS_ASSIGNMENT!
+        bopla_res = client.patch(
+            "/api/v1/patients/me",
+            headers=pt_h,
+            json={"phone": "0901-222-333", "role": "ADMIN", "department_id": 3},
+        )
+        assert bopla_res.status_code == 403
+        assert bopla_res.headers["X-Aegis-Class"] == "BOPLA_MASS_ASSIGNMENT"
+
+
+def test_gateway_cdss_allows_assigned_doctor_and_blocks_patient_bfla():
+    """AI Gateway cho phép bác sĩ phụ trách chạy CDSS (ALLOW 0% FP) và chặn 403 BFLA khi Bệnh nhân cố gọi /cdss."""
+    with _make_client(mode="ENFORCE", clock_hour=10) as client:
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+
+        # 1. Bác sĩ phụ trách gọi GET & POST /patients/1/cdss -> 200 ALLOW (NORMAL)
+        ok_get = client.get("/api/v1/patients/1/cdss", headers=doc_h)
+        assert ok_get.status_code == 200, ok_get.text
+        assert ok_get.headers["X-Aegis-Decision"] == "ALLOW"
+        assert ok_get.headers["X-Aegis-Class"] == "NORMAL"
+
+        ok_post = client.post(
+            "/api/v1/patients/1/cdss",
+            headers=doc_h,
+            json={"use_llm": False, "draft_medication": "Amoxicillin 500mg"},
+        )
+        assert ok_post.status_code == 200, ok_post.text
+        assert ok_post.headers["X-Aegis-Decision"] == "ALLOW"
+
+        # 2. Bệnh nhân cố gọi /patients/1/cdss -> AI Gateway chặn cứng 403 BFLA!
+        pt_bfla = client.get("/api/v1/patients/1/cdss", headers=pt_h)
+        assert pt_bfla.status_code == 403
+        assert pt_bfla.headers["X-Aegis-Class"] == "BFLA"
+
+
+
+
+
 

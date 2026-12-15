@@ -2,22 +2,35 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #f8fafc;
+  --bg-canvas: #f2f5f8;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --bg-hover: #f8fafc;
-  --bg-selected: #f0fdfa;
+  --bg-subtle: #f4f7fa;
+  --bg-rail-tint: #f7f9fc;
+  --bg-hover: #f5f9fb;
+  --bg-selected: #edf8f6;
   --bg-input: #ffffff;
   --border-default: #e2e8f0;
   --border-strong: #cbd5e1;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
+  --text-primary: #0b1320;
+  --text-secondary: #425268;
   --text-muted: #64748b;
   --accent-brand: #0f766e;
-  --accent-brand-hover: #115e59;
-  --accent-brand-soft: #f0fdfa;
-  --accent-brand-border: #99f6e4;
-  --accent-brand-text: #115e59;
+  --accent-brand-hover: #0d625c;
+  --accent-brand-soft: #ecf8f6;
+  --accent-brand-border: #a7e4dc;
+  --accent-brand-text: #0f665f;
+  /* Unified Light Clinical Porcelain Navigation Rail */
+  --rail-bg: #eef2f6;
+  --rail-surface: #ffffff;
+  --rail-border: #dde5ef;
+  --rail-text: #334155;
+  --rail-text-strong: #0b1320;
+  --rail-muted: #64748b;
+  --rail-hover: rgba(15, 118, 110, 0.07);
+  --rail-active-bg: #ffffff;
+  --rail-active-border: #b3e2dc;
+  --rail-active-text: #0f665f;
+  --rail-active-shadow: 0 1px 2px rgba(11, 19, 32, 0.05);
   --status-safe: #059669;
   --status-safe-soft: #ecfdf5;
   --status-safe-border: #a7f3d0;
@@ -34,8 +47,9 @@
   --status-anomaly-soft: #fff7ed;
   --status-anomaly-border: #fed7aa;
   --status-anomaly-text: #9a3412;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-modal: 0 20px 40px rgba(15, 23, 42, 0.16);
+  --shadow-card: 0 1px 2px rgba(11, 19, 32, 0.04);
+  --shadow-sheet: 0 1px 3px rgba(11, 19, 32, 0.04), 0 8px 24px -14px rgba(11, 19, 32, 0.07);
+  --shadow-modal: 0 24px 48px rgba(11, 19, 32, 0.22);
   --neu-bg: #eef2f6;
   --neu-panel-bg: #f1f5f9;
   --neu-shadow-dark: #cfd8e3;
@@ -46,25 +60,38 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #0b1120;
-  --bg-surface: #111827;
-  --bg-subtle: #1e293b;
-  --bg-hover: #192335;
+  --bg-canvas: #070c17;
+  --bg-surface: #0e1626;
+  --bg-subtle: #152036;
+  --bg-rail-tint: #0a101d;
+  --bg-hover: #141f35;
   --bg-selected: rgba(20, 184, 166, 0.14);
-  --bg-input: #0f172a;
-  --border-default: #223046;
-  --border-strong: #334155;
+  --bg-input: #0a111f;
+  --border-default: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.26);
   --text-primary: #f1f5f9;
   --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --accent-brand: #14b8a6;
-  --accent-brand-hover: #0d9488;
+  --text-muted: #8b9bb4;
+  --accent-brand: #0d9488;
+  --accent-brand-hover: #14b8a6;
   --accent-brand-soft: rgba(20, 184, 166, 0.14);
-  --accent-brand-border: rgba(45, 212, 191, 0.35);
+  --accent-brand-border: rgba(45, 212, 191, 0.34);
   --accent-brand-text: #5eead4;
+  /* Unified Dark Obsidian SOC Navigation Rail */
+  --rail-bg: #0a101c;
+  --rail-surface: #111b2e;
+  --rail-border: rgba(148, 163, 184, 0.14);
+  --rail-text: #cbd5e1;
+  --rail-text-strong: #f8fafc;
+  --rail-muted: #7f91ad;
+  --rail-hover: rgba(255, 255, 255, 0.05);
+  --rail-active-bg: rgba(20, 184, 166, 0.16);
+  --rail-active-border: rgba(45, 212, 191, 0.34);
+  --rail-active-text: #5eead4;
+  --rail-active-shadow: none;
   --status-safe: #10b981;
   --status-safe-soft: rgba(16, 185, 129, 0.14);
-  --status-safe-border: rgba(52, 211, 153, 0.35);
+  --status-safe-border: rgba(52, 211, 153, 0.34);
   --status-safe-text: #6ee7b7;
   --status-warn: #f59e0b;
   --status-warn-soft: rgba(245, 158, 11, 0.15);
@@ -78,8 +105,9 @@
   --status-anomaly-soft: rgba(249, 115, 22, 0.16);
   --status-anomaly-border: rgba(251, 146, 60, 0.38);
   --status-anomaly-text: #fdba74;
-  --shadow-card: 0 1px 2px rgba(2, 6, 23, 0.45);
-  --shadow-modal: 0 24px 48px rgba(2, 6, 23, 0.65);
+  --shadow-card: 0 1px 2px rgba(2, 6, 23, 0.5);
+  --shadow-sheet: 0 1px 3px rgba(2, 6, 23, 0.5), 0 12px 28px -12px rgba(2, 6, 23, 0.7);
+  --shadow-modal: 0 24px 48px rgba(2, 6, 23, 0.72);
   --neu-bg: #111827;
   --neu-panel-bg: #141d2e;
   --neu-shadow-dark: #060a12;
@@ -131,10 +159,110 @@
     outline: 2px solid var(--accent-brand);
     outline-offset: 2px;
   }
+
+  ::selection {
+    background-color: rgba(15, 118, 110, 0.2);
+    color: var(--text-primary);
+  }
+
+  [data-theme="dark"] ::selection {
+    background-color: rgba(45, 212, 191, 0.28);
+    color: #f8fafc;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong);
+    border-radius: 9999px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.heading-tight {
+  letter-spacing: -0.025em;
+}
+
+/* Mặt phẳng kiến trúc liền khối (thay thế kiểu hộp lồng hộp) */
+.paper-sheet {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-sheet);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.rail-tint {
+  background-color: var(--bg-rail-tint);
+}
+
+/* Dải Hero Hồ sơ Bệnh nhân thích ứng 100% theo Sáng Lâm sàng & Tối SOC */
+.clinical-dossier-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(135deg, #f3faf9 0%, #ebf4f6 56%, #f4f7fb 100%);
+  border-bottom: 1px solid var(--border-default);
+  color: var(--text-primary);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.clinical-dossier-hero::before {
+  content: "";
+  position: absolute;
+  inset: -6%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 85% at 92% 16%, rgba(15, 118, 110, 0.16) 0%, transparent 70%),
+    radial-gradient(ellipse 32% 60% at 72% 95%, rgba(14, 165, 233, 0.1) 0%, transparent 72%);
+  -webkit-mask-image: radial-gradient(circle, #000 1.2px, transparent 1.45px);
+  mask-image: radial-gradient(circle, #000 1.2px, transparent 1.45px);
+  -webkit-mask-size: 7px 7px;
+  mask-size: 7px 7px;
+  opacity: 0.65;
+}
+
+[data-theme="dark"] .clinical-dossier-hero {
+  background: linear-gradient(135deg, #0b1424 0%, #0e2436 56%, #0c3338 100%);
+}
+
+[data-theme="dark"] .clinical-dossier-hero::before {
+  background:
+    radial-gradient(ellipse 46% 85% at 92% 16%, rgba(45, 212, 191, 0.32) 0%, transparent 70%),
+    radial-gradient(ellipse 32% 60% at 72% 95%, rgba(56, 189, 248, 0.16) 0%, transparent 72%);
+  opacity: 0.72;
+}
+
+/* Avatar chữ viết tắt bệnh nhân đồng bộ sắc độ Teal-Porcelain ở cả Sáng & Tối */
+.patient-avatar {
+  background-color: var(--accent-brand-soft);
+  border: 1px solid var(--accent-brand-border);
+  color: var(--accent-brand-text);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+/* Thanh điều hướng đồng bộ tuyệt đối theo chủ đề (Porcelain Sáng / Obsidian Tối) */
+.nav-rail,
+.obsidian-rail {
+  background-color: var(--rail-bg);
+  color: var(--rail-text);
+  border-right: 1px solid var(--rail-border);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 
 .surface-card {
@@ -254,27 +382,34 @@
   animation: flash-safe 0.9s ease-out 1;
 }
 
-/* Vùng thương hiệu đầu Sidebar: Sáng trong suốt hòa nền (Linear-style), Tối hiện ánh chấm halftone tích hợp */
+/* Vùng thương hiệu đầu Sidebar: Sáng dùng chấm halftone ngọc dịu hài hòa, Tối phát sáng Obsidian */
 .sidebar-brand-zone {
   position: relative;
   overflow: hidden;
   isolation: isolate;
 }
 
-[data-theme="dark"] .sidebar-brand-zone::before {
+.sidebar-brand-zone::before {
   content: "";
   position: absolute;
   inset: -6%;
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 72% 65% at 88% 12%, rgba(248, 250, 252, 0.72) 0%, rgba(45, 212, 191, 0.34) 42%, transparent 74%),
-    radial-gradient(ellipse 52% 55% at 8% 92%, rgba(45, 212, 191, 0.28) 0%, transparent 70%);
-  -webkit-mask-image: radial-gradient(circle, #000 1.25px, transparent 1.45px);
-  mask-image: radial-gradient(circle, #000 1.25px, transparent 1.45px);
+    radial-gradient(ellipse 72% 70% at 88% 12%, rgba(15, 118, 110, 0.18) 0%, rgba(20, 184, 166, 0.08) 46%, transparent 74%),
+    radial-gradient(ellipse 52% 55% at 8% 92%, rgba(15, 118, 110, 0.1) 0%, transparent 70%);
+  -webkit-mask-image: radial-gradient(circle, #000 1.15px, transparent 1.4px);
+  mask-image: radial-gradient(circle, #000 1.15px, transparent 1.4px);
   -webkit-mask-size: 5.5px 5.5px;
   mask-size: 5.5px 5.5px;
-  opacity: 0.62;
+  opacity: 0.7;
+}
+
+[data-theme="dark"] .sidebar-brand-zone::before {
+  background:
+    radial-gradient(ellipse 72% 70% at 88% 12%, rgba(248, 250, 252, 0.56) 0%, rgba(45, 212, 191, 0.36) 44%, transparent 74%),
+    radial-gradient(ellipse 52% 55% at 8% 92%, rgba(45, 212, 191, 0.24) 0%, transparent 70%);
+  opacity: 0.58;
 }
 
 /* Huy hiệu thương hiệu trên tấm trượt trang /login: Sáng thanh thoát hòa nền, Tối có chiều sâu halftone */
@@ -427,5 +562,29 @@
   .row-flash-warn,
   .row-flash-safe {
     animation: none;
+  }
+}
+
+/* Chế độ In bệnh án điện tử sạch (ẩn thanh bên, topbar và các nút thao tác khi bấm In bệnh án) */
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  main {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .surface-card,
+  .surface-subtle {
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+    break-inside: avoid;
   }
 }

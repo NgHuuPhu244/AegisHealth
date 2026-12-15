@@ -379,49 +379,63 @@ export function LiveFeedTab({
         onSelectAttackClass={handleSelectClassFromChart}
       />
 
-      {/* TẦNG 2: 4 KPI gọn theo đúng khung thời gian đang chọn */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Lưu lượng API</span>
-            <span className="font-mono">{timeRange === "all" ? "Tất cả" : timeRange}</span>
+      {/* TẦNG 2: Unified Telemetry Ribbon (1 dải kiến trúc liền mạch, hairline dọc thay 4 hộp rời) */}
+      <div className="paper-sheet rounded-2xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-default)]">
+        <div className="px-5 py-4 space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)]" aria-hidden="true" />
+              Lưu lượng API
+            </span>
+            <span className="font-mono text-[var(--text-muted)]">{timeRange === "all" ? "Tất cả" : timeRange}</span>
           </div>
-          <div className="text-xl font-bold text-[var(--text-primary)] mt-0.5 tabular-nums">{kpiTotal}</div>
+          <div className="text-2xl font-bold tracking-tight text-[var(--text-primary)] tabular-nums">{kpiTotal}</div>
           <div className="text-[11px] text-[var(--text-secondary)] font-mono tabular-nums">
             Độ trễ TB: {kpiAvgLatency} ms
           </div>
         </div>
 
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Sự cố &amp; Cảnh báo AI</span>
-            <span className="font-mono tabular-nums">
+        <div className="px-5 py-4 space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]" aria-hidden="true" />
+              Sự cố &amp; Cảnh báo AI
+            </span>
+            <span className="font-mono tabular-nums text-[var(--text-muted)]">
               {kpiTotal > 0 ? `${Math.round((kpiAlerts / kpiTotal) * 100)}%` : "0%"}
             </span>
           </div>
-          <div className="text-xl font-bold mt-0.5 tabular-nums" style={{ color: "var(--status-warn)" }}>
+          <div className="text-2xl font-bold tracking-tight tabular-nums" style={{ color: "var(--status-warn)" }}>
             {kpiAlerts}
           </div>
           <div className="text-[11px] text-[var(--text-secondary)]">BOLA · BFLA · BOPLA · Insider · Zero-Day</div>
         </div>
 
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Đã chặn tại biên Gateway</span>
-            <span className="font-mono tabular-nums">Tỷ lệ chặn {blockRatePct}%</span>
+        <div className="px-5 py-4 space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-danger)]" aria-hidden="true" />
+              Đã chặn tại biên
+            </span>
+            <span className="font-mono tabular-nums text-[var(--text-muted)]">Chặn {blockRatePct}%</span>
           </div>
-          <div className="text-xl font-bold mt-0.5 tabular-nums" style={{ color: "var(--status-danger)" }}>
+          <div className="text-2xl font-bold tracking-tight tabular-nums" style={{ color: "var(--status-danger)" }}>
             {kpiBlocked}
           </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">Không cho chạm tới EHR Core</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Ngăn chặn trước khi chạm EHR Core</div>
         </div>
 
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Cô lập chủ động</span>
-            <span className="font-mono tabular-nums">SOC: {stats?.analyst_feedback_count ?? 0} nhãn</span>
+        <div className="px-5 py-4 space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-anomaly)]" aria-hidden="true" />
+              Cô lập chủ động
+            </span>
+            <span className="font-mono tabular-nums text-[var(--text-muted)]">
+              SOC: {stats?.analyst_feedback_count ?? 0} nhãn
+            </span>
           </div>
-          <div className="text-xl font-bold text-[var(--text-primary)] mt-0.5 tabular-nums">
+          <div className="text-2xl font-bold tracking-tight text-[var(--text-primary)] tabular-nums">
             {stats?.revoked_tokens ?? 0}
             <span className="text-xs font-normal text-[var(--text-muted)]"> JWT · </span>
             {stats?.blocked_ips ?? 0}
@@ -431,17 +445,17 @@ export function LiveFeedTab({
         </div>
       </div>
 
-      {/* TẦNG 3: Khu vực Tác nghiệp Master-Detail (8 cols Bảng + 4 cols Inspector 2 Tab) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+      {/* TẦNG 3: Architectural Master-Detail Paper Sheet (8 cols Bảng + 4 cols Rail-Tint Inspector) */}
+      <div className="paper-sheet rounded-2xl overflow-hidden grid grid-cols-1 xl:grid-cols-12">
         {/* CỘT TRÁI: Bảng Sự kiện với Quick-Scope 1-bấm chống nhiễu */}
-        <div className="xl:col-span-8 surface-card rounded-xl overflow-hidden">
+        <div className="xl:col-span-8 flex flex-col min-w-0">
           {/* Header bảng: Quick-Scope 1-bấm + Search + Pause + CSV */}
-          <div className="p-3 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/55 space-y-2.5">
+          <div className="px-4 py-3 border-b border-[var(--border-default)] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="tablist"
                 aria-label="Phạm vi hiển thị nhanh"
-                className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-[var(--bg-canvas)] p-1 border border-[var(--border-default)]"
+                className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-default)]"
               >
                 {(
                   [
@@ -459,7 +473,7 @@ export function LiveFeedTab({
                       role="tab"
                       aria-selected={active}
                       onClick={() => setQuickScope(tab.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                         active
                           ? "bg-[var(--accent-brand)] text-white"
                           : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -467,8 +481,8 @@ export function LiveFeedTab({
                     >
                       <span>{tab.label}</span>
                       <span
-                        className={`font-mono text-[10px] px-1.5 py-0.2 rounded tabular-nums ${
-                          active ? "bg-white/20 text-white" : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        className={`font-mono text-[10px] px-1.5 rounded tabular-nums ${
+                          active ? "bg-white/20 text-white" : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
                         }`}
                       >
                         {tab.count}
@@ -482,7 +496,7 @@ export function LiveFeedTab({
                 <button
                   type="button"
                   onClick={() => setShowAdvancedFilter((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
                     showAdvancedFilter || hasServerFilter
                       ? "badge-brand"
                       : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -495,7 +509,7 @@ export function LiveFeedTab({
                 <button
                   type="button"
                   onClick={onToggleStreamPause}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
                     streamPaused
                       ? "badge-warn"
                       : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
@@ -525,7 +539,7 @@ export function LiveFeedTab({
                       });
                     });
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer whitespace-nowrap"
                 >
                   <FileCsv size={13} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
                   CSV
@@ -677,13 +691,15 @@ export function LiveFeedTab({
           </div>
         </div>
 
-        {/* CỘT PHẢI: Event Inspector 2 Tab Sạch ([Tóm tắt & Xử lý] | [AI & 18 đặc trưng]) */}
-        <div className="xl:col-span-4 surface-card rounded-xl overflow-hidden">
-          <div className="px-3.5 pt-3 pb-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/55 space-y-2.5">
+        {/* CỘT PHẢI: Event Inspector Rail-Tint (Hairline phân tách, không lồng card) */}
+        <div className="xl:col-span-4 rail-tint border-t xl:border-t-0 xl:border-l border-[var(--border-default)] flex flex-col min-w-0">
+          <div className="px-4 pt-3.5 border-b border-[var(--border-default)] space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <WarningOctagon size={16} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                <h2 className="text-xs font-semibold text-[var(--text-primary)]">Chi tiết Sự kiện</h2>
+                <WarningOctagon size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                <h2 className="text-xs font-bold uppercase tracking-[0.06em] text-[var(--text-primary)]">
+                  Chi tiết Sự kiện
+                </h2>
               </div>
               {selectedEvent && (
                 <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
@@ -692,7 +708,7 @@ export function LiveFeedTab({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-canvas)] p-1 border border-[var(--border-default)]">
+            <div className="flex items-center gap-5">
               {(
                 [
                   { id: "summary", label: "Tóm tắt & Xử lý" },
@@ -705,20 +721,27 @@ export function LiveFeedTab({
                     key={tab.id}
                     type="button"
                     onClick={() => setInspectorTab(tab.id)}
-                    className={`rounded-md py-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    className={`relative pb-2.5 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                       active
-                        ? "bg-[var(--bg-surface)] text-[var(--accent-brand-text)] border border-[var(--border-default)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        ? "text-[var(--accent-brand-text)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {tab.label}
+                    {active && (
+                      <motion.span
+                        layoutId="soc-inspector-underline"
+                        transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                        className="absolute left-0 right-0 bottom-0 h-0.5 rounded-full bg-[var(--accent-brand)]"
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="p-4">
+          <div className="p-4 flex-1 overflow-y-auto max-h-[580px]">
             <AnimatePresence mode="wait">
               {selectedEvent ? (
                 <motion.div
@@ -731,8 +754,8 @@ export function LiveFeedTab({
                 >
                   {inspectorTab === "summary" ? (
                     <>
-                      {/* 1. Thẻ định danh sự cố + mã OWASP */}
-                      <div className="surface-subtle rounded-lg p-3 space-y-2">
+                      {/* 1. Định danh sự cố + mã OWASP (không lồng hộp) */}
+                      <div className="pb-4 border-b border-[var(--border-default)] space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span
                             className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-md ${classBadgeClass(
@@ -741,34 +764,34 @@ export function LiveFeedTab({
                           >
                             {owaspInfo?.code}
                           </span>
-                          <span className="font-mono font-bold tabular-nums text-sm text-[var(--text-primary)]">
+                          <span className="font-mono font-bold tabular-nums text-base text-[var(--text-primary)]">
                             Risk {selectedEvent.risk_score.toFixed(1)}
                             <span className="text-[11px] font-normal text-[var(--text-muted)]">/100</span>
                           </span>
                         </div>
-                        <div className="font-semibold text-[var(--text-primary)] leading-snug">
+                        <div className="text-sm font-bold text-[var(--text-primary)] leading-snug">
                           {owaspInfo?.shortName}
                         </div>
-                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] pt-1.5 border-t border-[var(--border-default)]">
-                          <div className="text-[var(--text-muted)]">Tài khoản:</div>
-                          <div className="font-mono text-right text-[var(--text-primary)] truncate">
+                        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] pt-1">
+                          <dt className="text-[var(--text-muted)]">Tài khoản</dt>
+                          <dd className="font-mono text-right text-[var(--text-primary)] truncate">
                             {selectedEvent.user_email || "Ẩn danh"} ({selectedEvent.user_role})
-                          </div>
-                          <div className="text-[var(--text-muted)]">IP nguồn:</div>
-                          <div className="font-mono text-right text-[var(--text-primary)]">
+                          </dd>
+                          <dt className="text-[var(--text-muted)]">IP nguồn</dt>
+                          <dd className="font-mono text-right text-[var(--text-primary)]">
                             {selectedEvent.client_ip}
-                          </div>
-                          <div className="text-[var(--text-muted)]">API mục tiêu:</div>
-                          <div className="font-mono text-right text-[var(--text-primary)] truncate">
+                          </dd>
+                          <dt className="text-[var(--text-muted)]">API mục tiêu</dt>
+                          <dd className="font-mono text-right text-[var(--text-primary)] truncate">
                             {selectedEvent.method} {selectedEvent.path}
-                          </div>
-                          <div className="text-[var(--text-muted)]">Phản hồi &amp; Trễ:</div>
-                          <div className="font-mono text-right tabular-nums text-[var(--text-primary)]">
+                          </dd>
+                          <dt className="text-[var(--text-muted)]">Phản hồi &amp; Trễ</dt>
+                          <dd className="font-mono text-right tabular-nums text-[var(--text-primary)]">
                             HTTP {selectedEvent.status_code} · {selectedEvent.latency_ms} ms
-                          </div>
-                        </div>
+                          </dd>
+                        </dl>
                         {selectedEvent.event_hash && (
-                          <div className="pt-1.5 border-t border-[var(--border-default)] flex items-center justify-between gap-2">
+                          <div className="pt-2 border-t border-dashed border-[var(--border-default)] flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[var(--text-muted)] truncate">
                               <Fingerprint size={13} className="text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
                               SHA-256: {selectedEvent.event_hash.slice(0, 18)}…
@@ -785,14 +808,16 @@ export function LiveFeedTab({
                         )}
                       </div>
 
-                      {/* 2. Lý do AI giải thích */}
-                      <div className="space-y-1.5">
-                        <div className="font-semibold text-[var(--text-primary)]">Phân tích từ AI Gateway</div>
-                        <ul className="space-y-1.5">
+                      {/* 2. Lý do AI giải thích (Editorial border-left callout) */}
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          Phân tích từ AI Gateway
+                        </div>
+                        <ul className="space-y-2">
                           {selectedEvent.reasons.map((r, idx) => (
                             <li
                               key={idx}
-                              className="rounded-lg surface-subtle px-2.5 py-2 text-[var(--text-secondary)] leading-relaxed"
+                              className="border-l-2 border-[var(--accent-brand)] pl-3 py-0.5 text-[var(--text-secondary)] leading-relaxed"
                             >
                               {r}
                             </li>
@@ -802,12 +827,12 @@ export function LiveFeedTab({
 
                       {/* 3. Phản ứng cô lập an toàn (chống tự khóa nhầm ở sự kiện NORMAL) */}
                       {isSelectedAttack || showNormalContainOverride ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                           {selectedEvent.jti && (
                             <button
                               type="button"
                               onClick={() => onRequestRevokeJwt(selectedEvent)}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--status-danger)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 active:scale-[0.98] transition-transform cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--status-danger)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 active:scale-[0.98] transition-transform cursor-pointer whitespace-nowrap"
                             >
                               <Prohibit size={14} weight="bold" aria-hidden="true" />
                               Thu hồi JWT
@@ -816,7 +841,7 @@ export function LiveFeedTab({
                           <button
                             type="button"
                             onClick={() => onRequestBlockIp(selectedEvent)}
-                            className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-semibold text-[var(--status-danger-text)] hover:opacity-90 active:scale-[0.98] transition-transform cursor-pointer ${
+                            className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-semibold text-[var(--status-danger-text)] hover:opacity-90 active:scale-[0.98] transition-transform cursor-pointer whitespace-nowrap ${
                               selectedEvent.jti ? "" : "sm:col-span-2"
                             }`}
                           >
@@ -828,7 +853,7 @@ export function LiveFeedTab({
                         <div className="rounded-lg badge-safe px-3 py-2 text-[11px] flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5">
                             <ShieldCheck size={14} weight="bold" aria-hidden="true" />
-                            Lưu lượng hợp lệ — ẩn nút cô lập để tránh khóa nhầm IP nội bộ.
+                            Lưu lượng hợp lệ · ẩn nút cô lập để tránh khóa nhầm IP nội bộ.
                           </span>
                           <button
                             type="button"
@@ -997,12 +1022,12 @@ export function LiveFeedTab({
                       )}
 
                       {Object.keys(selectedEvent.features || {}).length > 0 ? (
-                        <div className="space-y-3 border-t border-[var(--border-default)] pt-3">
+                        <div className="space-y-4 border-t border-[var(--border-default)] pt-3.5">
                           <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-                              Nhóm A — Ngữ cảnh phân quyền tĩnh (10 đặc trưng)
+                            <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                              Nhóm A · Ngữ cảnh phân quyền tĩnh (10 đặc trưng)
                             </div>
-                            <div className="space-y-1">
+                            <div className="divide-y divide-[var(--border-default)] border-t border-b border-[var(--border-default)]">
                               {staticFeatures.map((meta) => {
                                 const rawVal = Number(selectedEvent.features[meta.key] ?? 0);
                                 const risky = meta.isRisky?.(rawVal) ?? false;
@@ -1010,11 +1035,13 @@ export function LiveFeedTab({
                                   <div
                                     key={meta.key}
                                     title={meta.key}
-                                    className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[11px] ${
-                                      risky ? "badge-warn" : "surface-subtle"
+                                    className={`flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] ${
+                                      risky ? "bg-[var(--status-warn-soft)] text-[var(--status-warn-text)]" : ""
                                     }`}
                                   >
-                                    <span className="text-[var(--text-secondary)] leading-tight">{meta.label}</span>
+                                    <span className={risky ? "font-medium leading-tight" : "text-[var(--text-secondary)] leading-tight"}>
+                                      {meta.label}
+                                    </span>
                                     <span className="font-mono font-semibold tabular-nums shrink-0 text-[var(--text-primary)]">
                                       {meta.format(rawVal)}
                                     </span>
@@ -1025,10 +1052,10 @@ export function LiveFeedTab({
                           </div>
 
                           <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-                              Nhóm B — Hành vi cửa sổ trượt 60s (8 đặc trưng)
+                            <div className="text-[10px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                              Nhóm B · Hành vi cửa sổ trượt 60s (8 đặc trưng)
                             </div>
-                            <div className="space-y-1">
+                            <div className="divide-y divide-[var(--border-default)] border-t border-b border-[var(--border-default)]">
                               {windowFeatures.map((meta) => {
                                 const rawVal = Number(selectedEvent.features[meta.key] ?? 0);
                                 const risky = meta.isRisky?.(rawVal) ?? false;
@@ -1036,11 +1063,13 @@ export function LiveFeedTab({
                                   <div
                                     key={meta.key}
                                     title={meta.key}
-                                    className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[11px] ${
-                                      risky ? "badge-danger" : "surface-subtle"
+                                    className={`flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] ${
+                                      risky ? "bg-[var(--status-danger-soft)] text-[var(--status-danger-text)]" : ""
                                     }`}
                                   >
-                                    <span className="text-[var(--text-secondary)] leading-tight">{meta.label}</span>
+                                    <span className={risky ? "font-medium leading-tight" : "text-[var(--text-secondary)] leading-tight"}>
+                                      {meta.label}
+                                    </span>
                                     <span className="font-mono font-semibold tabular-nums shrink-0 text-[var(--text-primary)]">
                                       {meta.format(rawVal)}
                                     </span>

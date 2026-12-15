@@ -6,12 +6,31 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import inspect as sa_inspect, text
 
 from .config import Settings, get_settings
 from .database import Base, ensure_mysql_database_exists, make_session_factory
 from .models import LabSecurityConfig
 from .routers import admin, appointments, auth, health, internal, records
 from .seed import seed_database
+
+
+def _ensure_patient_clinical_columns(engine) -> None:
+    """Idempotent schema migration: bổ sung 4 cột thông tin y khoa bệnh nhân nếu DB đã tạo từ phiên bản cũ."""
+    inspector = sa_inspect(engine)
+    if not inspector.has_table("patients"):
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("patients")}
+    alter_specs = [
+        ("blood_type", "VARCHAR(24) NOT NULL DEFAULT 'Chưa xác định'"),
+        ("allergies", "VARCHAR(255) NOT NULL DEFAULT 'Chưa ghi nhận dị ứng thuốc'"),
+        ("chronic_conditions", "VARCHAR(255) NOT NULL DEFAULT 'Chưa ghi nhận bệnh nền mạn tính'"),
+        ("insurance_code", "VARCHAR(40) NOT NULL DEFAULT 'Đang cập nhật'"),
+    ]
+    with engine.begin() as conn:
+        for col_name, col_def in alter_specs:
+            if col_name not in existing_cols:
+                conn.execute(text(f"ALTER TABLE patients ADD COLUMN {col_name} {col_def}"))
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -21,6 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def init_db() -> None:
         ensure_mysql_database_exists(cfg.database_url)
         Base.metadata.create_all(bind=engine)
+        _ensure_patient_clinical_columns(engine)
         with session_local() as db:
             seed_database(db)
             if cfg.ehr_default_secure_mode:

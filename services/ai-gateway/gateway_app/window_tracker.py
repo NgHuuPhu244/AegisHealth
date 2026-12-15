@@ -26,12 +26,12 @@ SENSITIVE_BODY_FIELDS = {
     "status",
     "sensitivity_level",
 }
-PATCH_ONLY_SENSITIVE_FIELDS = {"patient_id"}
+PATCH_ONLY_SENSITIVE_FIELDS = {"patient_id", "user_id", "patient_code"}
 
 RESOURCE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("record", re.compile(r"^/api/v1/records/(\d+)$")),
     ("lab_result", re.compile(r"^/api/v1/lab-results/(\d+)$")),
-    ("patient", re.compile(r"^/api/v1/patients/(\d+)$")),
+    ("patient", re.compile(r"^/api/v1/patients/(\d+)(?:/chart|/cdss)?$")),
 ]
 
 
@@ -207,6 +207,7 @@ class SlidingWindowTracker:
         )
         is_triage_endpoint = path.startswith("/api/v1/appointments/") and path.endswith("/triage")
         is_finalize_endpoint = path.startswith("/api/v1/records/") and path.endswith("/finalize")
+        is_cdss_endpoint = path.startswith("/api/v1/patients/") and path.endswith("/cdss")
         is_admin_or_privileged_endpoint = int(
             path.startswith("/api/v1/admin/")
             or (path == "/api/v1/prescriptions" and method_upper == "POST")
@@ -214,6 +215,7 @@ class SlidingWindowTracker:
             or (path == "/api/v1/lab-results" and method_upper == "POST")
             or (is_triage_endpoint and method_upper == "PATCH")
             or (is_finalize_endpoint and method_upper == "POST")
+            or is_cdss_endpoint
             or (path.startswith("/api/v1/records/") and method_upper in {"PATCH", "PUT", "DELETE"})
         )
 
@@ -227,11 +229,15 @@ class SlidingWindowTracker:
             role_endpoint_mismatch = 1
         elif is_finalize_endpoint and method_upper == "POST" and role not in {"DOCTOR", "ADMIN"}:
             role_endpoint_mismatch = 1
+        elif is_cdss_endpoint and role not in {"DOCTOR", "NURSE", "ADMIN"}:
+            role_endpoint_mismatch = 1
         elif path == "/api/v1/lab-results" and method_upper == "POST" and role not in {"DOCTOR", "NURSE", "ADMIN"}:
             role_endpoint_mismatch = 1
         elif is_triage_endpoint and method_upper == "PATCH" and role not in {"NURSE", "DOCTOR", "ADMIN"}:
             role_endpoint_mismatch = 1
         elif path.startswith("/api/v1/records/") and method_upper in {"PATCH", "PUT", "DELETE"} and role == "PATIENT":
+            role_endpoint_mismatch = 1
+        elif path == "/api/v1/patients/me" and method_upper == "PATCH" and role != "PATIENT":
             role_endpoint_mismatch = 1
 
         # Phát hiện tín hiệu BOLA, Unassigned Access và Cross-Department

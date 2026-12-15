@@ -280,7 +280,7 @@ export function parseVitalsSummary(raw: string): ParsedVitalItem[] {
       return { label: "SpO₂", value: `${spo2[1]}%`, unit: spo2[2] || undefined, tone, statusLabel };
     }
 
-    const temp = clean.match(/^(?:Nhiệt độ|Thân nhiệt|T)[:\s]+([\d.]+)\s*(.*)$/i);
+    const temp = clean.match(/^(?:Nhiệt(?:\s*độ)?|Thân nhiệt|T)[:\s]+([\d.]+)\s*(.*)$/i);
     if (temp) {
       const n = Number(temp[1]);
       let tone: ParsedVitalItem["tone"] = "normal";
@@ -333,4 +333,77 @@ export function parseVitalsSummary(raw: string): ParsedVitalItem[] {
     }
     return { label: "Chỉ số", value: clean };
   });
+}
+
+export interface LabRangeEvaluation {
+  tone: "normal" | "warn" | "danger";
+  label: string;
+  /** Vị trí điểm đo trên thanh tham chiếu 0–100 (vùng an toàn ở khoảng 22–78%). */
+  positionPct: number;
+}
+
+/** Tự động đánh giá nhanh kết quả xét nghiệm số so với khoảng tham chiếu (< X, > X, A–B). */
+export function evaluateLabReference(resultValue: string, referenceRange: string): LabRangeEvaluation {
+  const valMatch = resultValue.match(/(\d+(?:\.\d+)?)/);
+  if (!valMatch) {
+    return { tone: "normal", label: "Theo dõi", positionPct: 50 };
+  }
+  const value = Number(valMatch[1]);
+
+  // Khoảng A–B hoặc A-B
+  const rangeMatch = referenceRange.match(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)/);
+  if (rangeMatch) {
+    const low = Number(rangeMatch[1]);
+    const high = Number(rangeMatch[2]);
+    if (high > low) {
+      if (value < low) {
+        const pct = Math.max(6, Math.min(20, 22 - ((low - value) / (high - low)) * 18));
+        return { tone: "warn", label: "Thấp hơn ngưỡng", positionPct: Math.round(pct) };
+      }
+      if (value > high) {
+        const excess = (value - high) / (high - low);
+        const pct = Math.min(96, Math.max(82, 78 + excess * 18));
+        return {
+          tone: excess > 0.35 ? "danger" : "warn",
+          label: "Vượt ngưỡng",
+          positionPct: Math.round(pct),
+        };
+      }
+      const pct = 24 + ((value - low) / (high - low)) * 52;
+      return { tone: "normal", label: "Trong ngưỡng", positionPct: Math.round(pct) };
+    }
+  }
+
+  // Ngưỡng trên < X
+  const ltMatch = referenceRange.match(/<\s*(\d+(?:\.\d+)?)/);
+  if (ltMatch) {
+    const upper = Number(ltMatch[1]);
+    if (upper > 0) {
+      if (value <= upper) {
+        const pct = Math.max(15, Math.min(72, (value / upper) * 70));
+        return { tone: "normal", label: "Trong ngưỡng", positionPct: Math.round(pct) };
+      }
+      const ratio = value / upper;
+      const pct = Math.min(96, Math.max(80, 74 + (ratio - 1) * 28));
+      return {
+        tone: ratio >= 1.5 ? "danger" : "warn",
+        label: "Vượt ngưỡng",
+        positionPct: Math.round(pct),
+      };
+    }
+  }
+
+  // Ngưỡng dưới > X
+  const gtMatch = referenceRange.match(/>\s*(\d+(?:\.\d+)?)/);
+  if (gtMatch) {
+    const lower = Number(gtMatch[1]);
+    if (lower > 0) {
+      if (value >= lower) {
+        return { tone: "normal", label: "Đạt chuẩn", positionPct: 68 };
+      }
+      return { tone: "warn", label: "Thấp hơn chuẩn", positionPct: 22 };
+    }
+  }
+
+  return { tone: "normal", label: "Theo dõi", positionPct: 50 };
 }

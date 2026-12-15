@@ -505,5 +505,114 @@ def test_hospital_admin_staff_shifts_lock_and_assignments():
         assert not any(a["id"] == assign_id for a in client.get("/api/v1/admin/assignments", headers=admin_h).json())
 
 
+def test_patient_chart_endpoint_returns_rich_soap_and_enforces_rbac():
+    """Kiểm chứng GET /api/v1/patients/{id}/chart trả đủ thông tin y khoa, bệnh án SOAP 4 khối, xét nghiệm, đơn thuốc và chặn BOLA."""
+    with _make_test_client() as client:
+        client.patch(
+            "/internal/lab-config",
+            headers={"X-Internal-Service-Key": "test-internal-key"},
+            json={"vuln_bola_records": False, "vuln_bfla_endpoints": False, "vuln_bopla_mass_assignment": False},
+        )
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+
+        # 1. Bác sĩ phụ trách mở trang bệnh nhân #1 -> trả đầy đủ nhóm máu, dị ứng, bệnh nền, SOAP, labs, rx, appointments
+        chart = client.get("/api/v1/patients/1/chart", headers=doc_h)
+        assert chart.status_code == 200, chart.text
+        data = chart.json()
+        assert data["patient"]["patient_code"] == "BN-001"
+        assert data["patient"]["blood_type"] == "O+"
+        assert "Penicillin" in data["patient"]["allergies"]
+        assert "BS. Trần Quang Minh" in data["patient"]["assigned_doctor_names"]
+        assert len(data["records"]) >= 1
+        assert "[S - Lý do khám & Triệu chứng]" in data["records"][0]["clinical_notes"]
+        assert "BMI" in data["records"][0]["vitals_summary"]
+        assert len(data["lab_results"]) >= 3
+        assert len(data["prescriptions"]) >= 1
+        assert len(data["appointments"]) >= 1
+
+        # 2. Bệnh nhân #1 xem trang chính mình OK, nhưng bị chặn 403 khi xem trang BN #2
+        assert client.get("/api/v1/patients/1/chart", headers=pt_h).status_code == 200
+        assert client.get("/api/v1/patients/2/chart", headers=pt_h).status_code == 403
+
+        # 3. Bác sĩ Tim mạch bị chặn 403 khi mở trang bệnh nhân #8 (Khoa Tâm thần chưa phân công)
+        assert client.get("/api/v1/patients/8/chart", headers=doc_h).status_code == 403
+
+
+def test_patient_self_profile_update_and_rbac():
+    """Bệnh nhân tự cập nhật thông tin cá nhân & khai báo dị ứng qua PATCH /api/v1/patients/me; Bác sĩ gọi bị chặn 403."""
+    with _make_test_client() as client:
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+
+        res = client.patch(
+            "/api/v1/patients/me",
+            headers=pt_h,
+            json={
+                "phone": "0909-888-777",
+                "blood_type": "O+",
+                "insurance_code": "DN479***9999",
+                "allergies": "Penicillin, Hải sản vỏ cứng",
+                "department_id": 3,
+                "patient_code": "HACK-999",
+            },
+        )
+        assert res.status_code == 200, res.text
+        updated = res.json()
+        assert updated["phone"] == "0909-888-777"
+        assert updated["insurance_code"] == "DN479***9999"
+        assert "Hải sản vỏ cứng" in updated["allergies"]
+        # Whitelist bảo vệ: tuyệt đối không cho đổi department_id hay patient_code
+        assert updated["department_id"] == 1
+        assert updated["patient_code"] == "BN-001"
+
+        # Xác nhận dữ liệu phản ánh ngay trên GET /patients/1/chart
+        chart = client.get("/api/v1/patients/1/chart", headers=pt_h)
+        assert chart.status_code == 200
+        assert chart.json()["patient"]["phone"] == "0909-888-777"
+
+        # Bác sĩ không được dùng endpoint tự cập nhật của Bệnh nhân
+        doc_res = client.patch("/api/v1/patients/me", headers=doc_h, json={"phone": "0911-111-111"})
+        assert doc_res.status_code == 403
+
+
+def test_cdss_clinical_assistant_hazards_and_rbac():
+    """Kiểm chứng Trợ lý Bệnh án CDSS: NEWS2, phát hiện dị ứng chéo Penicillin-Amoxicillin, LDL-C vượt ngưỡng & RBAC."""
+    with _make_test_client() as client:
+        client.patch(
+            "/internal/lab-config",
+            headers={"X-Internal-Service-Key": "test-internal-key"},
+            json={"vuln_bola_records": False, "vuln_bfla_endpoints": False, "vuln_bopla_mass_assignment": False},
+        )
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+
+        # 1. Bác sĩ phụ trách gọi GET /patients/1/cdss -> trả điểm NEWS2 + cảnh báo LDL & Tim mạch
+        res = client.get("/api/v1/patients/1/cdss", headers=doc_h)
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["patient_code"] == "BN-001"
+        assert "news2" in body and len(body["news2"]["components"]) >= 4
+        assert any(h["id"] == "lab-high-ldl" for h in body["hazards"])
+        assert len(body["summary_bullets"]) >= 2
+
+        # 2. Kiểm tra thuốc dự kiến Amoxicillin 500mg trên BN #1 (dị ứng Penicillin) -> phát hiện dị ứng chéo HIGH
+        draft_res = client.post(
+            "/api/v1/patients/1/cdss",
+            headers=doc_h,
+            json={"use_llm": False, "draft_medication": "Amoxicillin 500mg"},
+        )
+        assert draft_res.status_code == 200, draft_res.text
+        draft_hazards = draft_res.json()["hazards"]
+        assert any(h["id"] == "draft-allergy-conflict" and h["severity"] == "HIGH" for h in draft_hazards)
+
+        # 3. Bệnh nhân gọi /cdss bị chặn 403 BFLA; Bác sĩ Tim mạch gọi BN #8 (chưa phân công) bị chặn 403
+        assert client.get("/api/v1/patients/1/cdss", headers=pt_h).status_code == 403
+        assert client.get("/api/v1/patients/8/cdss", headers=doc_h).status_code == 403
+
+
+
+
+
 
 

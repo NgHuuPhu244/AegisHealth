@@ -284,3 +284,143 @@ export function parseSoapNote(raw: string): ParsedSoapBlock[] | null {
   }
   return blocks.length > 0 ? blocks : null;
 }
+
+/** Trích lịch hẹn tái khám nổi bật từ ghi chú lâm sàng SOAP (VD: "Hẹn tái khám: 14 ngày"). */
+export function extractFollowUpReminder(clinicalNotes: string): string | null {
+  if (!clinicalNotes) return null;
+  const match = clinicalNotes.match(/Hẹn tái khám\s*:\s*([^\n]+)/i);
+  return match ? match[1].trim() : null;
+}
+
+export type MedicationTimeSlot = "morning" | "noon" | "evening" | "as_needed";
+
+/** Phân loại tự động khung giờ uống thuốc (Sáng / Trưa / Tối / Theo chỉ định) từ liều dùng & hướng dẫn bác sĩ. */
+export function categorizePrescriptionSlot(dosage: string, instructions: string): MedicationTimeSlot[] {
+  const combined = `${dosage || ""} ${instructions || ""}`.toLowerCase();
+  const slots: MedicationTimeSlot[] = [];
+
+  if (/(buổi sáng|ăn sáng|viên sáng|sáng\b|sáng\s*-|sáng\s*và)/i.test(combined)) {
+    slots.push("morning");
+  }
+  if (/(buổi trưa|ăn trưa|viên trưa|trưa\b)/i.test(combined)) {
+    slots.push("noon");
+  }
+  if (/(buổi tối|ăn tối|viên tối|trước khi ngủ|tối\b|chiều tối)/i.test(combined)) {
+    slots.push("evening");
+  }
+
+  // Nếu ghi "2 lần/ngày" hoặc "3 lần/ngày" mà không nêu rõ buổi cụ thể
+  if (slots.length === 0) {
+    if (/3\s*lần\s*\/\s*ngày/i.test(combined)) {
+      return ["morning", "noon", "evening"];
+    }
+    if (/2\s*lần\s*\/\s*ngày/i.test(combined)) {
+      return ["morning", "evening"];
+    }
+    return ["as_needed"];
+  }
+
+  return slots;
+}
+
+export interface MedicationSafetyWarning {
+  kind: "allergy" | "duplicate";
+  severity: "danger" | "warn";
+  title: string;
+  detail: string;
+}
+
+const CLIENT_ALLERGY_GROUPS: Array<{
+  groupName: string;
+  allergyKeys: string[];
+  drugKeys: string[];
+  advice: string;
+}> = [
+  {
+    groupName: "Nhóm Beta-lactam / Penicillin",
+    allergyKeys: ["penicillin", "amoxicillin", "ampicillin", "augmentin", "beta-lactam", "beta lactam"],
+    drugKeys: ["penicillin", "amoxicillin", "ampicillin", "augmentin", "cloxacillin", "oxacillin", "piperacillin"],
+    advice: "Chống chỉ định nhóm Penicillin/Beta-lactam — cân nhắc đổi sang nhóm kháng sinh thay thế an toàn.",
+  },
+  {
+    groupName: "Nhóm Cephalosporin",
+    allergyKeys: ["cefuroxime", "cephalosporin", "cefixime", "ceftriaxone", "cephalexin", "cefaclor"],
+    drugKeys: ["cefuroxime", "cefixime", "ceftriaxone", "cephalexin", "cefaclor", "ceftazidime", "cefepime"],
+    advice: "Nguy cơ phản vệ chéo nhóm Cephalosporin — cần tránh hoặc cân nhắc hoạt chất khác.",
+  },
+  {
+    groupName: "Nhóm NSAIDs / Salicylate",
+    allergyKeys: ["nsaid", "aspirin", "ibuprofen", "diclofenac", "naproxen", "meloxicam"],
+    drugKeys: ["aspirin", "ibuprofen", "diclofenac", "naproxen", "meloxicam", "ketoprofen", "celecoxib"],
+    advice: "Nguy cơ quá mẫn / co thắt phế quản do NSAIDs — ưu tiên Paracetamol nếu chỉ cần hạ sốt giảm đau.",
+  },
+  {
+    groupName: "Nhóm Sulfonamide",
+    allergyKeys: ["sulfa", "sulfonamide", "biseptol", "cotrimoxazole"],
+    drugKeys: ["sulfamethoxazole", "cotrimoxazole", "biseptol", "sulfasalazine"],
+    advice: "Tránh thuốc chứa gốc Sulfonamide do tiền sử dị ứng.",
+  },
+];
+
+/** Kiểm tra tức thì (0ms) dị ứng chéo nhóm thuốc & trùng hoạt chất ngay trong Modal Kê đơn cho Bác sĩ. */
+export function checkMedicationSafety(
+  draftMedName: string,
+  patientAllergies: string | undefined,
+  existingMedicationNames: string[]
+): MedicationSafetyWarning[] {
+  const warnings: MedicationSafetyWarning[] = [];
+  const normDrug = normalizeVietnamese(draftMedName.trim());
+  if (normDrug.length < 3) return warnings;
+
+  const baseToken = (normDrug.match(/[a-z]+/) || [normDrug])[0];
+  const normAllergy = normalizeVietnamese(patientAllergies || "");
+  const hasRealAllergy =
+    normAllergy.length > 0 &&
+    !normAllergy.startsWith("chua ghi nhan") &&
+    !normAllergy.startsWith("khong co") &&
+    !normAllergy.startsWith("khong ghi nhan");
+
+  if (hasRealAllergy) {
+    let matchedGroup = false;
+    for (const grp of CLIENT_ALLERGY_GROUPS) {
+      const aHit = grp.allergyKeys.some((k) => normAllergy.includes(k));
+      const dHit = grp.drugKeys.some((k) => normDrug.includes(k));
+      if (aHit && dHit) {
+        matchedGroup = true;
+        warnings.push({
+          kind: "allergy",
+          severity: "danger",
+          title: `Chống chỉ định dị ứng chéo (${grp.groupName})`,
+          detail: `Tiền sử dị ứng: ${patientAllergies}. ${grp.advice}`,
+        });
+        break;
+      }
+    }
+    if (!matchedGroup && baseToken.length >= 4 && normAllergy.includes(baseToken)) {
+      warnings.push({
+        kind: "allergy",
+        severity: "danger",
+        title: `Cảnh báo dị ứng trực tiếp với ${draftMedName.trim()}`,
+        detail: `Hồ sơ ghi nhận tiền sử dị ứng: ${patientAllergies}. Vui lòng cân nhắc thuốc thay thế an toàn.`,
+      });
+    }
+  }
+
+  if (baseToken.length >= 4) {
+    const dupMatch = existingMedicationNames.find((name) => {
+      const normExist = normalizeVietnamese(name);
+      const existBase = (normExist.match(/[a-z]+/) || [normExist])[0];
+      return existBase === baseToken;
+    });
+    if (dupMatch) {
+      warnings.push({
+        kind: "duplicate",
+        severity: "warn",
+        title: `Trùng hoạt chất đang sử dụng (${dupMatch})`,
+        detail: "Bệnh nhân hiện đã có đơn chứa cùng hoạt chất này. Hãy kiểm tra tổng liều/ngày để tránh uống gấp đôi.",
+      });
+    }
+  }
+
+  return warnings;
+}

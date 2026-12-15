@@ -134,14 +134,14 @@ export function ThreatTimelineChart({
   const barW = Math.max(8, Math.min(22, slotW * 0.62));
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+    <div className="paper-sheet rounded-2xl overflow-hidden grid grid-cols-1 xl:grid-cols-12">
       {/* Biểu đồ xu hướng thời gian thực (8 cols) */}
-      <div className="xl:col-span-8 surface-card rounded-xl p-4 space-y-3">
+      <div className="xl:col-span-8 p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Clock size={16} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
             <div>
-              <h2 className="text-xs font-semibold text-[var(--text-primary)]">
+              <h2 className="text-xs font-bold uppercase tracking-[0.06em] text-[var(--text-primary)]">
                 Nhịp lưu lượng &amp; Sự cố API theo thời gian
               </h2>
             </div>
@@ -177,7 +177,7 @@ export function ThreatTimelineChart({
                     key={r.key}
                     type="button"
                     onClick={() => onTimeRangeChange(r.key)}
-                    className={`rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                       active
                         ? "bg-[var(--bg-surface)] text-[var(--accent-brand-text)] border border-[var(--border-default)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -300,12 +300,12 @@ export function ThreatTimelineChart({
         </div>
       </div>
 
-      {/* Phân bố lớp tấn công trong khung thời gian (4 cols) */}
-      <div className="xl:col-span-4 surface-card rounded-xl p-4 flex flex-col justify-between space-y-3">
+      {/* Phân bố lớp tấn công trong khung thời gian (4 cols rail-tint) */}
+      <div className="xl:col-span-4 rail-tint border-t xl:border-t-0 xl:border-l border-[var(--border-default)] p-5 flex flex-col justify-between space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ChartBar size={16} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-            <h2 className="text-xs font-semibold text-[var(--text-primary)]">
+            <h2 className="text-xs font-bold uppercase tracking-[0.06em] text-[var(--text-primary)]">
               Phân bố tấn công ({RANGE_OPTIONS.find((r) => r.key === timeRange)?.label})
             </h2>
           </div>

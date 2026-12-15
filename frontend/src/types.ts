@@ -18,8 +18,21 @@ export interface PatientItem {
   gender: string;
   phone: string;
   national_id_masked: string;
+  blood_type?: string;
+  allergies?: string;
+  chronic_conditions?: string;
+  insurance_code?: string;
   department_id: number | null;
   department_name: string | null;
+  assigned_doctor_names?: string[];
+}
+
+export interface PatientChartResponse {
+  patient: PatientItem;
+  records: MedicalRecord[];
+  lab_results: LabResultItem[];
+  prescriptions: PrescriptionItem[];
+  appointments: AppointmentItem[];
 }
 
 export interface MedicalRecord {
@@ -401,4 +414,43 @@ export interface IncidentReportResponse {
 export interface SocAuthHeaders {
   adminKey?: string;
   bearerToken?: string | null;
+}
+
+export interface News2Component {
+  name: string;
+  value: string;
+  points: number;
+  note: string;
+}
+
+export interface News2Score {
+  total_score: number;
+  risk_level: "LOW" | "MEDIUM" | "HIGH" | string;
+  risk_label: string;
+  components: News2Component[];
+}
+
+export interface ClinicalHazardItem {
+  id: string;
+  category: "MEDICATION" | "HEMODYNAMIC" | "LAB" | "METABOLIC" | "DIFFERENTIAL" | string;
+  severity: "LOW" | "MEDIUM" | "HIGH" | string;
+  title: string;
+  evidence: string;
+  recommendation: string;
+}
+
+export interface CdssAssessmentResponse {
+  patient_id: number;
+  patient_code: string;
+  patient_name: string;
+  overall_risk: "LOW" | "MEDIUM" | "HIGH" | string;
+  engine: string;
+  generated_at: string;
+  news2: News2Score;
+  hazards: ClinicalHazardItem[];
+  summary_bullets: string[];
+  suggested_checklist: string[];
+  llm_narrative: string | null;
+  llm_status_note?: string | null;
+  disclaimer: string;
 }

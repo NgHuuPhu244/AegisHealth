@@ -59,8 +59,26 @@ class PatientOut(BaseModel):
     gender: str
     phone: str
     national_id_masked: str
+    blood_type: str = "Chưa xác định"
+    allergies: str = "Chưa ghi nhận dị ứng thuốc"
+    chronic_conditions: str = "Chưa ghi nhận bệnh nền mạn tính"
+    insurance_code: str = "Đang cập nhật"
     department_id: int
     department_name: str | None = None
+    assigned_doctor_names: list[str] = Field(default_factory=list)
+
+
+class PatientSelfUpdateRequest(BaseModel):
+    """Bệnh nhân tự cập nhật thông tin hành chính & khai báo dị ứng (whitelist 6 trường chống BOPLA)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    phone: str | None = Field(default=None, min_length=6, max_length=32)
+    dob: str | None = Field(default=None, min_length=8, max_length=20)
+    gender: str | None = Field(default=None, min_length=1, max_length=20)
+    blood_type: str | None = Field(default=None, min_length=1, max_length=32)
+    insurance_code: str | None = Field(default=None, min_length=2, max_length=64)
+    allergies: str | None = Field(default=None, min_length=2, max_length=255)
 
 
 class MedicalRecordOut(BaseModel):
@@ -305,3 +323,59 @@ class AssignmentOut(BaseModel):
     patient_code: str
     patient_name: str
     patient_department_name: str | None = None
+
+
+class PatientChartOut(BaseModel):
+    """Hồ sơ bệnh nhân tổng hợp đầy đủ cho Trang Bệnh án Toàn màn hình (1 request duy nhất)."""
+
+    patient: PatientOut
+    records: list[MedicalRecordOut]
+    lab_results: list[LabResultOut]
+    prescriptions: list[PrescriptionOut]
+    appointments: list[AppointmentOut]
+
+
+class News2ComponentOut(BaseModel):
+    name: str
+    value: str
+    points: int
+    note: str
+
+
+class News2ScoreOut(BaseModel):
+    total_score: int
+    risk_level: str  # LOW | MEDIUM | HIGH
+    risk_label: str
+    components: list[News2ComponentOut] = Field(default_factory=list)
+
+
+class ClinicalHazardOut(BaseModel):
+    id: str
+    category: str  # MEDICATION | HEMODYNAMIC | LAB | METABOLIC | DIFFERENTIAL
+    severity: str  # LOW | MEDIUM | HIGH
+    title: str
+    evidence: str
+    recommendation: str
+
+
+class CdssRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    use_llm: bool = False
+    draft_medication: str | None = Field(default=None, max_length=160)
+
+
+class CdssAssessmentOut(BaseModel):
+    patient_id: int
+    patient_code: str
+    patient_name: str
+    overall_risk: str  # LOW | MEDIUM | HIGH
+    engine: str
+    generated_at: datetime
+    news2: News2ScoreOut
+    hazards: list[ClinicalHazardOut] = Field(default_factory=list)
+    summary_bullets: list[str] = Field(default_factory=list)
+    suggested_checklist: list[str] = Field(default_factory=list)
+    llm_narrative: str | None = None
+    llm_status_note: str | None = None
+    disclaimer: str

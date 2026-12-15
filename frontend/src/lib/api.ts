@@ -7,6 +7,7 @@ import type {
   AuditVerifyResult,
   BenchmarkResponse,
   BlockedIpItem,
+  CdssAssessmentResponse,
   DepartmentItem,
   DoctorOptionItem,
   EventFilterParams,
@@ -18,6 +19,7 @@ import type {
   LabResultItem,
   MedicalRecord,
   MlMetricsResponse,
+  PatientChartResponse,
   PatientItem,
   PrescriptionItem,
   RevokedTokenItem,
@@ -251,6 +253,67 @@ export async function fetchPatientsApi(gatewayUrl: string, token: string): Promi
     headers: { Authorization: `Bearer ${token}` },
   });
   return unwrapJson<PatientItem[]>(res, "Không tải được danh bạ bệnh nhân");
+}
+
+export async function fetchPatientChartApi(
+  gatewayUrl: string,
+  token: string,
+  patientId: number
+): Promise<PatientChartResponse> {
+  const res = await fetch(`${gatewayUrl}/api/v1/patients/${patientId}/chart`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<PatientChartResponse>(res, "Không tải được trang hồ sơ bệnh nhân");
+}
+
+export interface PatientSelfUpdatePayload {
+  phone?: string;
+  dob?: string;
+  gender?: string;
+  blood_type?: string;
+  insurance_code?: string;
+  allergies?: string;
+}
+
+export async function updateMyPatientProfileApi(
+  gatewayUrl: string,
+  token: string,
+  payload: PatientSelfUpdatePayload
+): Promise<PatientItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/patients/me`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<PatientItem>(res, "Không cập nhật được thông tin hồ sơ cá nhân");
+}
+
+export async function fetchPatientCdssApi(
+  gatewayUrl: string,
+  token: string,
+  patientId: number,
+  options?: { useLlm?: boolean; draftMedication?: string }
+): Promise<CdssAssessmentResponse> {
+  const usePost = Boolean(options?.useLlm || options?.draftMedication);
+  const res = await fetch(`${gatewayUrl}/api/v1/patients/${patientId}/cdss`, {
+    method: usePost ? "POST" : "GET",
+    headers: usePost
+      ? {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        }
+      : { Authorization: `Bearer ${token}` },
+    body: usePost
+      ? JSON.stringify({
+          use_llm: Boolean(options?.useLlm),
+          draft_medication: options?.draftMedication || undefined,
+        })
+      : undefined,
+  });
+  return unwrapJson<CdssAssessmentResponse>(res, "Không tải được phân tích Trợ lý Bệnh án (CDSS)");
 }
 
 export async function fetchRecordsApi(gatewayUrl: string, token: string): Promise<MedicalRecord[]> {

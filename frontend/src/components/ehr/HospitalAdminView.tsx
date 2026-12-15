@@ -369,122 +369,145 @@ export function HospitalAdminView({
 
   return (
     <div className="space-y-4">
-      {/* 4 Thẻ KPI Quản trị nhân sự & ABAC */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">Nhân sự bệnh viện</div>
-          <div className="text-xl font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
-            {stats.staffTotal}
+      {/* Unified Telemetry Ribbon + Flush Dynamic ABAC 0s Footer */}
+      <div className="paper-sheet rounded-2xl overflow-hidden">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-default)]">
+          <div className="px-5 py-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              Nhân sự bệnh viện
+            </div>
+            <div className="text-2xl font-bold tracking-tight text-[var(--text-primary)] tabular-nums">
+              {stats.staffTotal}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              {stats.doctorCount} Bác sĩ · {stats.nurseCount} Điều dưỡng
+            </div>
           </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {stats.doctorCount} Bác sĩ · {stats.nurseCount} Điều dưỡng
+
+          <div className="px-5 py-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              Tài khoản Bệnh nhân
+            </div>
+            <div className="text-2xl font-bold tracking-tight text-[var(--text-primary)] tabular-nums">
+              {stats.patientAccounts}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              {stats.locked > 0 ? `${stats.locked} tài khoản đang khóa` : "100% tài khoản đang hoạt động"}
+            </div>
+          </div>
+
+          <div className="px-5 py-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              Phân công Bác sĩ / BN
+            </div>
+            <div className="text-2xl font-bold tracking-tight text-[var(--accent-brand-text)] tabular-nums">
+              {assignments.length}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">Quyền truy cập ABAC hợp lệ</div>
+          </div>
+
+          <div className="px-5 py-4 space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+              Chờ phân công
+            </div>
+            <div
+              className="text-2xl font-bold tracking-tight tabular-nums"
+              style={{ color: unassignedPatients.length > 0 ? "var(--status-warn)" : "var(--status-safe)" }}
+            >
+              {unassignedPatients.length}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              {unassignedPatients.length > 0 ? "Cần gán bác sĩ phụ trách" : "Mọi bệnh nhân đều có bác sĩ"}
+            </div>
           </div>
         </div>
 
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">Tài khoản Bệnh nhân</div>
-          <div className="text-xl font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
-            {stats.patientAccounts}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {stats.locked > 0 ? `${stats.locked} tài khoản đang khóa` : "100% tài khoản đang hoạt động"}
-          </div>
-        </div>
-
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">Cặp phân công Bác sĩ – BN</div>
-          <div className="text-xl font-bold text-[var(--accent-brand-text)] tabular-nums mt-0.5">
-            {assignments.length}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">Quyền truy cập ABAC hợp lệ</div>
-        </div>
-
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">Bệnh nhân chưa phân công</div>
-          <div
-            className="text-xl font-bold tabular-nums mt-0.5"
-            style={{ color: unassignedPatients.length > 0 ? "var(--status-warn)" : "var(--status-safe)" }}
-          >
-            {unassignedPatients.length}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">
-            {unassignedPatients.length > 0 ? "Cần gán bác sĩ phụ trách" : "Mọi bệnh nhân đều có bác sĩ"}
-          </div>
-        </div>
-      </div>
-
-      {/* Dải thông báo đồng bộ Dynamic ABAC 0 giây */}
-      <div className="rounded-xl border border-[var(--accent-brand-border)] bg-[var(--accent-brand-soft)]/50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-[var(--text-primary)]">
-          <ShieldCheck size={16} weight="duotone" className="text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+        {/* Dải thông báo đồng bộ Dynamic ABAC 0 giây gắn liền chân Ribbon */}
+        <div className="border-t border-[var(--border-default)] bg-[var(--accent-brand-soft)]/45 px-5 py-2 flex items-center gap-2 text-xs text-[var(--text-primary)]">
+          <ShieldCheck size={15} weight="duotone" className="text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
           <span>
             <strong>Dynamic ABAC 0 giây:</strong> Mọi thay đổi về <strong>khoa công tác</strong>,{" "}
-            <strong>khung ca trực</strong>, <strong>khóa tài khoản</strong> hoặc <strong>phân công Bác sĩ – Bệnh nhân</strong>{" "}
-            đều xóa cache ngữ cảnh của AI Security Gateway ngay lập tức.
+            <strong>khung ca trực</strong>, <strong>khóa tài khoản</strong> hoặc <strong>phân công Bác sĩ / Bệnh nhân</strong>{" "}
+            đều xóa cache ngữ cảnh của AI Security Gateway tức thì.
           </span>
         </div>
       </div>
 
-      {/* Thanh chuyển 2 tab Quản trị */}
-      <div className="surface-card rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveTab("staff")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
-              activeTab === "staff"
-                ? "bg-[var(--accent-brand)] text-white"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-            }`}
-          >
-            <UserGear size={15} weight="duotone" aria-hidden="true" />
-            Nhân sự &amp; Ca trực ({users.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("assignments")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
-              activeTab === "assignments"
-                ? "bg-[var(--accent-brand)] text-white"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-            }`}
-          >
-            <LinkSimple size={15} weight="duotone" aria-hidden="true" />
-            Phân công Bác sĩ – Bệnh nhân ({assignments.length})
-            {unassignedPatients.length > 0 && (
-              <span className="ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold badge-warn">
-                {unassignedPatients.length} chờ gán
-              </span>
-            )}
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadAdminData()}
-            aria-label="Làm mới dữ liệu quản trị"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <ArrowClockwise size={14} aria-hidden="true" />
-          </button>
-          {activeTab === "staff" && (
+      {/* Unified Management Paper Sheet: Underline Tabs + Nội dung trực tiếp */}
+      <div className="paper-sheet rounded-2xl overflow-hidden">
+        <div className="px-5 pt-3 border-b border-[var(--border-default)] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-6">
             <button
               type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
+              onClick={() => setActiveTab("staff")}
+              className={`relative pb-3 inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                activeTab === "staff"
+                  ? "text-[var(--accent-brand-text)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
             >
-              <UserPlus size={14} weight="bold" aria-hidden="true" />
-              Cấp tài khoản Nhân sự
+              <UserGear size={15} weight="duotone" aria-hidden="true" />
+              Nhân sự &amp; Ca trực ({users.length})
+              {activeTab === "staff" && (
+                <motion.span
+                  layoutId="admin-sheet-underline"
+                  transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                  className="absolute left-0 right-0 bottom-0 h-0.5 rounded-full bg-[var(--accent-brand)]"
+                />
+              )}
             </button>
-          )}
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("assignments")}
+              className={`relative pb-3 inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                activeTab === "assignments"
+                  ? "text-[var(--accent-brand-text)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <LinkSimple size={15} weight="duotone" aria-hidden="true" />
+              Phân công Bác sĩ / Bệnh nhân ({assignments.length})
+              {unassignedPatients.length > 0 && (
+                <span className="ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold badge-warn">
+                  {unassignedPatients.length} chờ gán
+                </span>
+              )}
+              {activeTab === "assignments" && (
+                <motion.span
+                  layoutId="admin-sheet-underline"
+                  transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                  className="absolute left-0 right-0 bottom-0 h-0.5 rounded-full bg-[var(--accent-brand)]"
+                />
+              )}
+            </button>
+          </div>
 
-      {/* TAB 1: NHÂN SỰ & CA TRỰC ABAC */}
-      {activeTab === "staff" ? (
-        <div className="surface-card rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/60 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 pb-2.5">
+            <button
+              type="button"
+              onClick={() => void loadAdminData()}
+              aria-label="Làm mới dữ liệu quản trị"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <ArrowClockwise size={14} aria-hidden="true" />
+            </button>
+            {activeTab === "staff" && (
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus size={14} weight="bold" aria-hidden="true" />
+                Cấp tài khoản Nhân sự
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* TAB 1: NHÂN SỰ & CA TRỰC ABAC */}
+        {activeTab === "staff" ? (
+          <div>
+            <div className="px-5 py-3 border-b border-[var(--border-default)] rail-tint flex flex-wrap items-center justify-between gap-2.5">
             <div className="relative flex-1 min-w-[220px] max-w-sm">
               <MagnifyingGlass
                 size={14}
@@ -638,158 +661,159 @@ export function HospitalAdminView({
             </div>
           )}
         </div>
-      ) : (
-        /* TAB 2: PHÂN CÔNG BÁC SĨ – BỆNH NHÂN (DYNAMIC ABAC) */
-        <div className="space-y-4">
-          {unassignedPatients.length > 0 && (
-            <div className="rounded-xl badge-warn px-4 py-3 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold">
-                <WarningCircle size={16} weight="fill" aria-hidden="true" />
-                Có {unassignedPatients.length} bệnh nhân mới chưa được phân công Bác sĩ phụ trách:
+        ) : (
+          /* TAB 2: PHÂN CÔNG BÁC SĨ – BỆNH NHÂN (DYNAMIC ABAC) */
+          <div>
+            {unassignedPatients.length > 0 && (
+              <div className="border-b border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-5 py-3 space-y-2 text-[var(--status-warn-text)]">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  <WarningCircle size={16} weight="fill" aria-hidden="true" />
+                  Có {unassignedPatients.length} bệnh nhân mới chưa được phân công Bác sĩ phụ trách:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {unassignedPatients.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setAssignPatientId(p.id)}
+                      className="rounded-lg border border-current/25 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] cursor-pointer"
+                    >
+                      {p.patient_code} · {p.full_name} (Chọn để gán)
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {unassignedPatients.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setAssignPatientId(p.id)}
-                    className="rounded-lg border border-current/25 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] cursor-pointer"
+            )}
+
+            {/* Biểu mẫu gán phân công mới tích hợp liền khối */}
+            <form onSubmit={handleAssignSubmit} className="rail-tint border-b border-[var(--border-default)] px-5 py-4 space-y-3">
+              <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                Gán Bác sĩ phụ trách / Hội chẩn Bệnh nhân (ABAC)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5 space-y-1">
+                  <label htmlFor="assign-doc" className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Bác sĩ điều trị / hội chẩn
+                  </label>
+                  <select
+                    id="assign-doc"
+                    value={assignDoctorId}
+                    onChange={(e) => setAssignDoctorId(Number(e.target.value))}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
                   >
-                    {p.patient_code} · {p.full_name} (Chọn để gán)
+                    {activeDoctors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.full_name} · {d.department_name || "Đa khoa"} ({d.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-4 space-y-1">
+                  <label htmlFor="assign-pt" className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Bệnh nhân
+                  </label>
+                  <select
+                    id="assign-pt"
+                    value={assignPatientId}
+                    onChange={(e) => setAssignPatientId(Number(e.target.value))}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                  >
+                    {patients.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.patient_code} · {p.full_name}
+                        {!assignedPatientIds.has(p.id) ? " (Chưa phân công)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={savingAssign || !assignDoctorId || !assignPatientId}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Plus size={14} weight="bold" aria-hidden="true" />
+                    {savingAssign ? "Đang đồng bộ…" : "Gán phụ trách"}
                   </button>
-                ))}
+                </div>
               </div>
-            </div>
-          )}
+            </form>
 
-          {/* Biểu mẫu gán phân công mới */}
-          <form onSubmit={handleAssignSubmit} className="surface-card rounded-xl p-4 space-y-3">
-            <div className="text-xs font-bold text-[var(--text-primary)]">
-              Gán Bác sĩ phụ trách / Hội chẩn Bệnh nhân (ABAC)
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-5 space-y-1">
-                <label htmlFor="assign-doc" className="block text-[11px] font-semibold text-[var(--text-secondary)]">
-                  Bác sĩ điều trị / hội chẩn
-                </label>
-                <select
-                  id="assign-doc"
-                  value={assignDoctorId}
-                  onChange={(e) => setAssignDoctorId(Number(e.target.value))}
-                  className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                >
-                  {activeDoctors.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.full_name} — {d.department_name || "Đa khoa"} ({d.email})
-                    </option>
-                  ))}
-                </select>
+            {/* Bảng phân công hiện hành */}
+            <div>
+              <div className="px-5 py-2.5 border-b border-[var(--border-default)] flex items-center justify-between">
+                <h3 className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                  Danh sách phân công hiện hành trên AI Security Gateway
+                </h3>
+                <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                  {assignments.length} cặp
+                </span>
               </div>
-
-              <div className="md:col-span-4 space-y-1">
-                <label htmlFor="assign-pt" className="block text-[11px] font-semibold text-[var(--text-secondary)]">
-                  Bệnh nhân
-                </label>
-                <select
-                  id="assign-pt"
-                  value={assignPatientId}
-                  onChange={(e) => setAssignPatientId(Number(e.target.value))}
-                  className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
-                >
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.patient_code} — {p.full_name}
-                      {!assignedPatientIds.has(p.id) ? " (Chưa phân công)" : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="md:col-span-3">
-                <button
-                  type="submit"
-                  disabled={savingAssign || !assignDoctorId || !assignPatientId}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-50"
-                >
-                  <Plus size={14} weight="bold" aria-hidden="true" />
-                  {savingAssign ? "Đang đồng bộ…" : "Gán phụ trách"}
-                </button>
-              </div>
-            </div>
-          </form>
-
-          {/* Bảng phân công hiện hành */}
-          <div className="surface-card rounded-xl overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/60 flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                Danh sách phân công hiện hành (Đang áp dụng trên AI Security Gateway)
-              </h3>
-              <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-                {assignments.length} cặp
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-[var(--bg-subtle)] border-b border-[var(--border-default)] text-[var(--text-secondary)]">
-                  <tr>
-                    <th className="py-2.5 px-4 font-semibold">Bệnh nhân</th>
-                    <th className="py-2.5 px-3 font-semibold">Khoa điều trị</th>
-                    <th className="py-2.5 px-3 font-semibold">Bác sĩ phụ trách</th>
-                    <th className="py-2.5 px-3 font-semibold">Khoa Bác sĩ</th>
-                    <th className="py-2.5 px-3 font-semibold">Ngữ cảnh ABAC</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-default)]">
-                  {assignments.length === 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-[var(--bg-subtle)] border-b border-[var(--border-default)] text-[var(--text-secondary)]">
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-[var(--text-muted)]">
-                        Chưa có phân công nào được thiết lập.
-                      </td>
+                      <th className="py-2.5 px-4 font-semibold">Bệnh nhân</th>
+                      <th className="py-2.5 px-3 font-semibold">Khoa điều trị</th>
+                      <th className="py-2.5 px-3 font-semibold">Bác sĩ phụ trách</th>
+                      <th className="py-2.5 px-3 font-semibold">Khoa Bác sĩ</th>
+                      <th className="py-2.5 px-3 font-semibold">Ngữ cảnh ABAC</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Thao tác</th>
                     </tr>
-                  ) : (
-                    assignments.map((a) => (
-                      <tr key={a.id} className="hover:bg-[var(--bg-hover)] transition-colors">
-                        <td className="py-2.5 px-4">
-                          <span className="font-mono font-semibold text-[var(--text-primary)] mr-1.5">
-                            {a.patient_code}
-                          </span>
-                          <span className="font-medium text-[var(--text-primary)]">{a.patient_name}</span>
-                        </td>
-                        <td className="py-2.5 px-3 text-[var(--text-secondary)]">
-                          {a.patient_department_name || "—"}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-semibold text-[var(--text-primary)]">{a.doctor_name}</div>
-                          <div className="text-[10px] font-mono text-[var(--text-muted)]">{a.doctor_email}</div>
-                        </td>
-                        <td className="py-2.5 px-3 text-[var(--text-secondary)]">
-                          {a.doctor_department_name || "—"}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-mono font-semibold badge-safe">
-                            ABAC ACTIVE
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRevokeAssign(a)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--status-danger)] hover:border-[var(--status-danger)] cursor-pointer"
-                          >
-                            <Trash size={12} weight="bold" aria-hidden="true" />
-                            Thu hồi
-                          </button>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-default)]">
+                    {assignments.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-[var(--text-muted)]">
+                          Chưa có phân công nào được thiết lập.
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      assignments.map((a) => (
+                        <tr key={a.id} className="hover:bg-[var(--bg-hover)] transition-colors">
+                          <td className="py-2.5 px-4">
+                            <span className="font-mono font-semibold text-[var(--text-primary)] mr-1.5">
+                              {a.patient_code}
+                            </span>
+                            <span className="font-medium text-[var(--text-primary)]">{a.patient_name}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-[var(--text-secondary)]">
+                            {a.patient_department_name || "—"}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-[var(--text-primary)]">{a.doctor_name}</div>
+                            <div className="text-[10px] font-mono text-[var(--text-muted)]">{a.doctor_email}</div>
+                          </td>
+                          <td className="py-2.5 px-3 text-[var(--text-secondary)]">
+                            {a.doctor_department_name || "—"}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-mono font-semibold badge-safe">
+                              ABAC ACTIVE
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeAssign(a)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--status-danger)] hover:border-[var(--status-danger)] cursor-pointer whitespace-nowrap"
+                            >
+                              <Trash size={12} weight="bold" aria-hidden="true" />
+                              Thu hồi
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* MODAL CẤP TÀI KHOẢN NHÂN SỰ MỚI */}
       <AnimatePresence>

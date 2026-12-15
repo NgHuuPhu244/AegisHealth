@@ -525,12 +525,12 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         </div>
       )}
 
-      {/* 1 thanh điều hành hợp nhất gọn gàng (Trạng thái nguy cơ + Hạ tầng + Chính sách) */}
-      <div className="surface-card rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+      {/* Thanh điều hành hợp nhất (Trạng thái nguy cơ + Hạ tầng + Chính sách) */}
+      <div className="paper-sheet rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
           {/* Live Threat Posture 5 phút gần nhất */}
           <span
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
               livePosture.tone === "danger"
                 ? "badge-danger"
                 : livePosture.tone === "warn"
@@ -546,33 +546,41 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
             {livePosture.label}
           </span>
 
-          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)]">
+          <span className="hidden md:block h-4 w-px bg-[var(--border-default)]" aria-hidden="true" />
+
+          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
             <span
               className="h-2 w-2 rounded-full"
               style={{ backgroundColor: wsConnected ? "var(--status-safe)" : "var(--status-warn)" }}
             />
-            WS {wsConnected ? "LIVE" : "…"} · EHR {health?.ehr_reachable ? "OK" : "OFF"} ·{" "}
+            <span className="font-mono font-medium">WS {wsConnected ? "LIVE" : "…"}</span>
+            <span className="text-[var(--border-strong)]">·</span>
+            <span className="font-mono">EHR {health?.ehr_reachable ? "OK" : "OFF"}</span>
+            <span className="text-[var(--border-strong)]">·</span>
             <span className="font-mono uppercase text-[var(--accent-brand-text)] font-semibold">
               {health?.database_backend || "?"}
             </span>
           </span>
 
           {auditStatus && (
-            <button
-              type="button"
-              onClick={() => onTabChange("reports")}
-              title="Bấm để xem chi tiết kiểm chứng chuỗi băm SHA-256"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono font-semibold cursor-pointer ${
-                auditStatus.valid ? "badge-safe" : "badge-danger"
-              }`}
-            >
-              {auditStatus.valid ? (
-                <Fingerprint size={13} weight="bold" aria-hidden="true" />
-              ) : (
-                <WarningOctagon size={13} weight="bold" aria-hidden="true" />
-              )}
-              {auditStatus.valid ? "SHA-256" : "TAMPER!"}
-            </button>
+            <>
+              <span className="hidden md:block h-4 w-px bg-[var(--border-default)]" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => onTabChange("reports")}
+                title="Bấm để xem chi tiết kiểm chứng chuỗi băm SHA-256"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                  auditStatus.valid ? "badge-safe" : "badge-danger"
+                }`}
+              >
+                {auditStatus.valid ? (
+                  <Fingerprint size={13} weight="bold" aria-hidden="true" />
+                ) : (
+                  <WarningOctagon size={13} weight="bold" aria-hidden="true" />
+                )}
+                {auditStatus.valid ? "SHA-256" : "TAMPER!"}
+              </button>
+            </>
           )}
         </div>
 
@@ -591,7 +599,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
                   type="button"
                   disabled={savingPolicy}
                   onClick={() => void handleUpdatePolicy({ mode: m })}
-                  className={`relative inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  className={`relative inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                     active ? "text-white" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -621,7 +629,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
             type="button"
             onClick={() => setPolicyDrawerOpen(true)}
             title="Chỉnh ngưỡng Cảnh báo / Chặn / Thu hồi JWT"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-mono font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer tabular-nums"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-mono font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer tabular-nums whitespace-nowrap"
           >
             <SlidersHorizontal size={13} weight="bold" className="text-[var(--accent-brand)]" aria-hidden="true" />
             <span>
@@ -639,7 +647,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
               }}
               aria-label="Cấu hình khóa quản trị SOC"
               title="Nhập X-SOC-Admin-Key khi bật SOC_AUTH_REQUIRED=true"
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
                 socAdminKey || adminBearerToken
                   ? "badge-brand"
                   : health?.soc_auth_required

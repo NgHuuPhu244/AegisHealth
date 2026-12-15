@@ -4,8 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from ..cdss import build_cdss_assessment
 from ..deps import get_current_user, get_db
 from ..models import (
+    Appointment,
     DoctorPatientAssignment,
     LabResult,
     LabSecurityConfig,
@@ -15,16 +17,21 @@ from ..models import (
     User,
 )
 from ..schemas import (
+    CdssAssessmentOut,
+    CdssRequest,
     ExportRecordsOut,
     LabResultCreate,
     LabResultOut,
     MedicalRecordOut,
+    PatientChartOut,
     PatientOut,
+    PatientSelfUpdateRequest,
     PrescriptionCreate,
     PrescriptionOut,
     RecordCreateRequest,
     RecordPatchRequest,
 )
+from .appointments import _serialize_appointment
 
 router = APIRouter(prefix="/api/v1", tags=["ehr"])
 
@@ -70,6 +77,40 @@ def _serialize_record(record: MedicalRecord, mass_assigned: list[str] | None = N
     )
 
 
+def _load_assigned_doctors_map(db: Session, patient_ids: list[int]) -> dict[int, list[str]]:
+    if not patient_ids:
+        return {}
+    rows = db.execute(
+        select(DoctorPatientAssignment.patient_id, User.full_name)
+        .join(User, User.id == DoctorPatientAssignment.doctor_user_id)
+        .where(DoctorPatientAssignment.patient_id.in_(patient_ids))
+        .order_by(DoctorPatientAssignment.id)
+    ).all()
+    mapping: dict[int, list[str]] = {}
+    for pid, full_name in rows:
+        mapping.setdefault(pid, []).append(full_name)
+    return mapping
+
+
+def _serialize_patient(p: Patient, assigned_doctor_names: list[str] | None = None) -> PatientOut:
+    return PatientOut(
+        id=p.id,
+        patient_code=p.patient_code,
+        full_name=p.full_name,
+        dob=p.dob,
+        gender=p.gender,
+        phone=p.phone,
+        national_id_masked=p.national_id_masked,
+        blood_type=p.blood_type,
+        allergies=p.allergies,
+        chronic_conditions=p.chronic_conditions,
+        insurance_code=p.insurance_code,
+        department_id=p.department_id,
+        department_name=p.department.name if p.department else None,
+        assigned_doctor_names=assigned_doctor_names or [],
+    )
+
+
 @router.get("/patients", response_model=list[PatientOut])
 def list_patients(
     current_user: User = Depends(get_current_user),
@@ -80,21 +121,266 @@ def list_patients(
         stmt = stmt.where(Patient.user_id == current_user.id)
     elif current_user.role == "NURSE" and current_user.department_id is not None:
         stmt = stmt.where(Patient.department_id == current_user.department_id)
+    elif current_user.role == "DOCTOR":
+        assigned_ids = db.scalars(
+            select(DoctorPatientAssignment.patient_id).where(DoctorPatientAssignment.doctor_user_id == current_user.id)
+        ).all()
+        if assigned_ids:
+            stmt = stmt.where(Patient.id.in_(assigned_ids))
+        else:
+            return []
     patients = db.scalars(stmt).all()
-    return [
-        PatientOut(
-            id=p.id,
-            patient_code=p.patient_code,
-            full_name=p.full_name,
-            dob=p.dob,
-            gender=p.gender,
-            phone=p.phone,
-            national_id_masked=p.national_id_masked,
-            department_id=p.department_id,
-            department_name=p.department.name if p.department else None,
+    doc_map = _load_assigned_doctors_map(db, [p.id for p in patients])
+    return [_serialize_patient(p, doc_map.get(p.id, [])) for p in patients]
+
+
+@router.patch("/patients/me", response_model=PatientOut)
+def update_my_patient_profile(
+    payload: PatientSelfUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Bệnh nhân tự cập nhật thông tin cá nhân & khai báo dị ứng thuốc của chính mình (chỉ 6 trường an toàn)."""
+    if current_user.role != "PATIENT":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ tài khoản Bệnh nhân mới được sử dụng cổng tự cập nhật hồ sơ cá nhân.",
         )
-        for p in patients
-    ]
+
+    patient = db.scalar(
+        select(Patient)
+        .options(joinedload(Patient.department))
+        .where(Patient.user_id == current_user.id)
+    )
+    if patient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy hồ sơ bệnh nhân gắn với tài khoản hiện tại.",
+        )
+
+    if payload.phone is not None:
+        patient.phone = payload.phone.strip()
+    if payload.dob is not None:
+        patient.dob = payload.dob.strip()
+    if payload.gender is not None:
+        patient.gender = payload.gender.strip()
+    if payload.blood_type is not None:
+        patient.blood_type = payload.blood_type.strip()
+    if payload.insurance_code is not None:
+        patient.insurance_code = payload.insurance_code.strip()
+    if payload.allergies is not None:
+        patient.allergies = payload.allergies.strip()
+
+    db.commit()
+    db.refresh(patient)
+    doc_map = _load_assigned_doctors_map(db, [patient.id])
+    return _serialize_patient(patient, doc_map.get(patient.id, []))
+
+
+@router.get("/patients/{patient_id}/chart", response_model=PatientChartOut)
+def get_patient_chart(
+    patient_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Trang Hồ sơ Bệnh nhân Toàn diện: trả thông tin nhân khẩu học, toàn bộ bệnh án, xét nghiệm, đơn thuốc & lịch khám."""
+    patient = db.scalar(select(Patient).options(joinedload(Patient.department)).where(Patient.id == patient_id))
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ bệnh nhân.")
+
+    lab_cfg = _get_lab_config(db)
+    if not lab_cfg.vuln_bola_records:
+        if current_user.role == "PATIENT":
+            own = _get_patient_for_user(db, current_user.id)
+            if own is None or own.id != patient.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Bệnh nhân chỉ được phép xem hồ sơ sức khỏe của chính mình.",
+                )
+        elif current_user.role == "NURSE":
+            if current_user.department_id is not None and patient.department_id != current_user.department_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Điều dưỡng chỉ được xem hồ sơ bệnh nhân thuộc khoa mình phụ trách.",
+                )
+        elif current_user.role == "DOCTOR":
+            assigned = db.scalar(
+                select(DoctorPatientAssignment).where(
+                    DoctorPatientAssignment.doctor_user_id == current_user.id,
+                    DoctorPatientAssignment.patient_id == patient.id,
+                )
+            )
+            if assigned is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Bác sĩ chưa được phân công phụ trách bệnh nhân này.",
+                )
+
+    doc_map = _load_assigned_doctors_map(db, [patient.id])
+    patient_out = _serialize_patient(patient, doc_map.get(patient.id, []))
+
+    rec_rows = db.scalars(
+        select(MedicalRecord)
+        .options(joinedload(MedicalRecord.patient), joinedload(MedicalRecord.department))
+        .where(MedicalRecord.patient_id == patient.id)
+        .order_by(desc(MedicalRecord.id))
+    ).all()
+
+    lab_rows = db.scalars(
+        select(LabResult)
+        .where(LabResult.patient_id == patient.id)
+        .order_by(desc(LabResult.id))
+    ).all()
+
+    rx_rows = db.scalars(
+        select(Prescription)
+        .where(Prescription.patient_id == patient.id)
+        .order_by(desc(Prescription.id))
+    ).all()
+    doctor_ids = {r.doctor_user_id for r in rx_rows}
+    doc_names: dict[int, str] = {}
+    if doctor_ids:
+        for u in db.scalars(select(User).where(User.id.in_(doctor_ids))).all():
+            doc_names[u.id] = u.full_name
+
+    ap_rows = db.scalars(
+        select(Appointment)
+        .options(
+            joinedload(Appointment.patient),
+            joinedload(Appointment.department),
+            joinedload(Appointment.assigned_doctor),
+            joinedload(Appointment.triage_nurse),
+        )
+        .where(Appointment.patient_id == patient.id)
+        .order_by(desc(Appointment.id))
+    ).all()
+
+    return PatientChartOut(
+        patient=patient_out,
+        records=[_serialize_record(r) for r in rec_rows],
+        lab_results=[
+            LabResultOut(
+                id=lab.id,
+                patient_id=lab.patient_id,
+                department_id=lab.department_id,
+                test_name=lab.test_name,
+                result_value=lab.result_value,
+                reference_range=lab.reference_range,
+                interpretation=lab.interpretation,
+                collected_at=lab.collected_at,
+            )
+            for lab in lab_rows
+        ],
+        prescriptions=[
+            PrescriptionOut(
+                id=rx.id,
+                patient_id=rx.patient_id,
+                patient_code=patient.patient_code,
+                patient_name=patient.full_name,
+                doctor_user_id=rx.doctor_user_id,
+                doctor_name=doc_names.get(rx.doctor_user_id),
+                medication_name=rx.medication_name,
+                dosage=rx.dosage,
+                instructions=rx.instructions,
+                created_at=rx.created_at,
+            )
+            for rx in rx_rows
+        ],
+        appointments=[_serialize_appointment(ap) for ap in ap_rows],
+    )
+
+
+def _run_patient_cdss(
+    patient_id: int,
+    current_user: User,
+    db: Session,
+    *,
+    use_llm: bool = False,
+    draft_medication: str | None = None,
+) -> CdssAssessmentOut:
+    """Trợ lý Bệnh án & Phát hiện Nguy cơ Tiềm ẩn (CDSS) — chỉ dành cho nhân viên y tế (điểm kiểm thử BFLA/BOLA)."""
+    lab_cfg = _get_lab_config(db)
+    if current_user.role == "PATIENT" and not lab_cfg.vuln_bfla_endpoints:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Trợ lý phân tích lâm sàng (CDSS) chỉ dành cho Bác sĩ, Điều dưỡng và Quản trị viên.",
+        )
+
+    patient = db.scalar(select(Patient).options(joinedload(Patient.department)).where(Patient.id == patient_id))
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ bệnh nhân.")
+
+    if not lab_cfg.vuln_bola_records:
+        if current_user.role == "NURSE":
+            if current_user.department_id is not None and patient.department_id != current_user.department_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Điều dưỡng chỉ được chạy CDSS cho bệnh nhân thuộc khoa mình phụ trách.",
+                )
+        elif current_user.role == "DOCTOR":
+            assigned = db.scalar(
+                select(DoctorPatientAssignment).where(
+                    DoctorPatientAssignment.doctor_user_id == current_user.id,
+                    DoctorPatientAssignment.patient_id == patient.id,
+                )
+            )
+            if assigned is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Bác sĩ chưa được phân công phụ trách bệnh nhân này.",
+                )
+
+    rec_rows = db.scalars(
+        select(MedicalRecord)
+        .options(joinedload(MedicalRecord.patient), joinedload(MedicalRecord.department))
+        .where(MedicalRecord.patient_id == patient.id)
+        .order_by(desc(MedicalRecord.id))
+    ).all()
+    lab_rows = db.scalars(
+        select(LabResult).where(LabResult.patient_id == patient.id).order_by(desc(LabResult.id))
+    ).all()
+    rx_rows = db.scalars(
+        select(Prescription).where(Prescription.patient_id == patient.id).order_by(desc(Prescription.id))
+    ).all()
+    ap_rows = db.scalars(
+        select(Appointment).where(Appointment.patient_id == patient.id).order_by(desc(Appointment.id))
+    ).all()
+
+    assessment = build_cdss_assessment(
+        patient=patient,
+        records=list(rec_rows),
+        lab_results=list(lab_rows),
+        prescriptions=list(rx_rows),
+        appointments=list(ap_rows),
+        use_llm=use_llm,
+        draft_medication=draft_medication,
+    )
+    return CdssAssessmentOut(**assessment)
+
+
+@router.get("/patients/{patient_id}/cdss", response_model=CdssAssessmentOut)
+def get_patient_cdss(
+    patient_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _run_patient_cdss(patient_id, current_user, db, use_llm=False)
+
+
+@router.post("/patients/{patient_id}/cdss", response_model=CdssAssessmentOut)
+def post_patient_cdss(
+    patient_id: int,
+    payload: CdssRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _run_patient_cdss(
+        patient_id,
+        current_user,
+        db,
+        use_llm=payload.use_llm,
+        draft_medication=payload.draft_medication,
+    )
 
 
 @router.get("/records", response_model=list[MedicalRecordOut])
@@ -192,12 +478,6 @@ def get_record(
     )
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ bệnh án.")
-
-    if record.status == "FINALIZED" and current_user.role != "ADMIN":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Hồ sơ bệnh án đã được chốt (FINALIZED), không thể chỉnh sửa hồi tố.",
-        )
 
     lab_cfg = _get_lab_config(db)
 

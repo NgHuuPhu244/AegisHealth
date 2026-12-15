@@ -104,6 +104,26 @@ class HybridRiskEngine:
                 model_engine=self.model_engine,
             )
 
+        if path == "/api/v1/patients/me" and int(features.get("http_method_write", 0)) == 1:
+            suspicious_fields = int(features.get("suspicious_body_field_count", 0))
+            if suspicious_fields > 0:
+                return DetectionResult(
+                    risk_score=93.0,
+                    predicted_class="BOPLA_MASS_ASSIGNMENT",
+                    reasons=[
+                        f"Phát hiện chèn {suspicious_fields} trường đặc quyền/nhạy cảm (role, department_id, user_id, patient_code…) khi cập nhật hồ sơ cá nhân",
+                        "Nghi ngờ tấn công BOPLA / Mass Assignment từ tài khoản Bệnh nhân (OWASP API3:2023)",
+                    ],
+                    model_engine=self.model_engine,
+                )
+            if role == "PATIENT" and int(features.get("role_endpoint_mismatch", 0)) == 0:
+                return DetectionResult(
+                    risk_score=7.0,
+                    predicted_class="NORMAL",
+                    reasons=["Bệnh nhân tự cập nhật thông tin hành chính / khai báo dị ứng đúng whitelist"],
+                    model_engine=self.model_engine,
+                )
+
         # Các thao tác nghiệp vụ bệnh viện hợp lệ (Quản trị ADMIN, Lịch khám/Triage, Xét nghiệm, Chốt bệnh án)
         # Chỉ miễn False Positive khi KHÔNG có bất kỳ tín hiệu BOLA/BFLA/BOPLA nào
         has_direct_violation = (
@@ -145,6 +165,31 @@ class HybridRiskEngine:
                     risk_score=9.0,
                     predicted_class="NORMAL",
                     reasons=["Chốt hồ sơ bệnh án (FINALIZED) đúng thẩm quyền bác sĩ / quản trị"],
+                    model_engine=self.model_engine,
+                )
+            if (
+                path.startswith("/api/v1/patients/")
+                and path.endswith("/chart")
+                and int(features.get("unassigned_patient_access", 0)) == 0
+                and int(features.get("cross_department_access", 0)) == 0
+            ):
+                return DetectionResult(
+                    risk_score=7.0,
+                    predicted_class="NORMAL",
+                    reasons=["Truy cập trang hồ sơ bệnh nhân toàn diện đúng thẩm quyền & phân công"],
+                    model_engine=self.model_engine,
+                )
+            if (
+                path.startswith("/api/v1/patients/")
+                and path.endswith("/cdss")
+                and role in {"DOCTOR", "NURSE", "ADMIN"}
+                and int(features.get("unassigned_patient_access", 0)) == 0
+                and int(features.get("cross_department_access", 0)) == 0
+            ):
+                return DetectionResult(
+                    risk_score=8.0,
+                    predicted_class="NORMAL",
+                    reasons=["Chạy trợ lý hỗ trợ quyết định lâm sàng (CDSS) đúng thẩm quyền & phân công"],
                     model_engine=self.model_engine,
                 )
 

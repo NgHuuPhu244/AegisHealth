@@ -72,7 +72,8 @@ export function AppointmentsView({
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
   const [doctors, setDoctors] = useState<DoctorOptionItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<string>("ACTIVE_QUEUE");
+  const [statusFilter, setStatusFilter] = useState<string>(user.role === "PATIENT" ? "ALL" : "ACTIVE_QUEUE");
+  const [viewMode, setViewMode] = useState<"kanban" | "list">(user.role === "PATIENT" ? "list" : "kanban");
 
   // Modal đặt lịch khám mới
   const [bookOpen, setBookOpen] = useState(false);
@@ -242,264 +243,456 @@ export function AppointmentsView({
   const triageSpo2Alert = evaluateSpo2Status(triageVitals.spo2);
   const triageTempAlert = evaluateTempStatus(triageVitals.temp);
 
+  const kanbanColumns = useMemo(() => {
+    const sortUrgentFirst = (arr: AppointmentItem[]) =>
+      [...arr].sort((a, b) => {
+        if (a.priority === "URGENT" && b.priority !== "URGENT") return -1;
+        if (b.priority === "URGENT" && a.priority !== "URGENT") return 1;
+        return b.id - a.id;
+      });
+    return [
+      {
+        id: "waiting",
+        title: "1. Chờ tiếp nhận",
+        subtitle: "Bệnh nhân đặt lịch · Chờ đo sinh hiệu",
+        dotColor: "var(--status-warn)",
+        items: sortUrgentFirst(appointments.filter((a) => a.status === "WAITING")),
+      },
+      {
+        id: "ready",
+        title: "2. Đã Triage & Đang khám",
+        subtitle: "Đã sàng lọc sinh hiệu · Sẵn sàng lập bệnh án",
+        dotColor: "var(--accent-brand)",
+        items: sortUrgentFirst(appointments.filter((a) => a.status === "TRIAGED" || a.status === "IN_EXAM")),
+      },
+      {
+        id: "done",
+        title: "3. Đã hoàn tất",
+        subtitle: "Đã lưu hồ sơ bệnh án điện tử EMR",
+        dotColor: "var(--status-safe)",
+        items: sortUrgentFirst(appointments.filter((a) => a.status === "COMPLETED")),
+      },
+    ];
+  }, [appointments]);
+
   return (
     <div className="space-y-4">
-      {/* Dải KPI trạng thái hàng đợi 4 bước */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">1. Chờ tiếp nhận (WAITING)</div>
-          <div className="text-xl font-bold tabular-nums mt-0.5" style={{ color: "var(--status-warn)" }}>
-            {counts.waiting}
+      <section className="paper-sheet rounded-2xl overflow-hidden">
+        {/* Đầu trang Điều phối Hàng đợi: Tiêu đề + Tóm tắt trạng thái gộp 1 dòng + Công tắc Kanban/Danh sách */}
+        <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-[var(--border-default)] flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] heading-tight">
+              {user.role === "PATIENT" ? "Lịch khám của tôi" : "Điều phối Khám bệnh & Hàng đợi Triage"}
+            </h2>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)] tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "var(--status-warn)" }} />
+                Chờ tiếp nhận: <strong className="text-[var(--text-primary)]">{counts.waiting}</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[var(--accent-brand)]" />
+                Đã Triage: <strong className="text-[var(--text-primary)]">{counts.triaged}</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "var(--status-anomaly)" }} />
+                Đang khám: <strong className="text-[var(--text-primary)]">{counts.inExam}</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "var(--status-safe)" }} />
+                Hoàn tất: <strong className="text-[var(--text-primary)]">{counts.completed}</strong>
+              </span>
+            </div>
           </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">Bệnh nhân vừa đặt lịch</div>
-        </div>
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">2. Đã đo sinh hiệu (TRIAGED)</div>
-          <div className="text-xl font-bold text-[var(--accent-brand-text)] tabular-nums mt-0.5">
-            {counts.triaged}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">Chờ bác sĩ gọi vào khám</div>
-        </div>
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">3. Đang khám (IN_EXAM)</div>
-          <div className="text-xl font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
-            {counts.inExam}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">Bác sĩ đang lập bệnh án</div>
-        </div>
-        <div className="surface-card rounded-xl px-4 py-3">
-          <div className="text-[11px] text-[var(--text-muted)]">4. Đã hoàn tất (COMPLETED)</div>
-          <div className="text-xl font-bold tabular-nums mt-0.5" style={{ color: "var(--status-safe)" }}>
-            {counts.completed}
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)]">Đã lưu hồ sơ bệnh án EMR</div>
-        </div>
-      </div>
 
-      {/* Thanh hành động & lọc trạng thái */}
-      <div className="surface-card rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: "ACTIVE_QUEUE", label: "Hàng đợi đang mở" },
-            { id: "WAITING", label: "Chờ tiếp nhận" },
-            { id: "TRIAGED", label: "Đã sàng lọc" },
-            { id: "COMPLETED", label: "Đã hoàn tất" },
-            { id: "ALL", label: "Tất cả" },
-          ].map((tab) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {user.role !== "PATIENT" && (
+              <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-default)] text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("kanban")}
+                  className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
+                    viewMode === "kanban"
+                      ? "bg-[var(--bg-surface)] text-[var(--accent-brand-text)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Bảng Kanban
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("list")}
+                  className={`rounded-md px-2.5 py-1 cursor-pointer transition-colors ${
+                    viewMode === "list"
+                      ? "bg-[var(--bg-surface)] text-[var(--accent-brand-text)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Danh sách
+                </button>
+              </div>
+            )}
+
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
-                statusFilter === tab.id
-                  ? "bg-[var(--accent-brand)] text-white"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-              }`}
+              onClick={() => void loadQueue()}
+              aria-label="Làm mới hàng đợi"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
-              {tab.label}
+              <ArrowClockwise size={14} aria-hidden="true" />
             </button>
-          ))}
-        </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadQueue()}
-            aria-label="Làm mới hàng đợi"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            <ArrowClockwise size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setBookOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-          >
-            <Plus size={14} weight="bold" aria-hidden="true" />
-            {user.role === "PATIENT" ? "Đăng ký khám bệnh mới" : "Tiếp nhận lượt khám"}
-          </button>
-        </div>
-      </div>
-
-      {/* Danh sách thẻ Lượt khám */}
-      {loading ? (
-        <div className="surface-card rounded-xl p-8 text-center text-xs text-[var(--text-muted)]">
-          Đang tải hàng đợi khám chữa bệnh…
-        </div>
-      ) : visibleAppointments.length === 0 ? (
-        <div className="surface-card rounded-xl p-10 text-center space-y-2">
-          <div className="text-sm font-semibold text-[var(--text-primary)]">
-            Không có lượt khám nào trong mục này
+            <button
+              type="button"
+              onClick={() => setBookOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer whitespace-nowrap"
+            >
+              <Plus size={14} weight="bold" aria-hidden="true" />
+              {user.role === "PATIENT" ? "Đăng ký khám bệnh mới" : "Tiếp nhận lượt khám"}
+            </button>
           </div>
-          <p className="text-xs text-[var(--text-muted)]">
-            {user.role === "PATIENT"
-              ? "Bấm \"Đăng ký khám bệnh mới\" để chọn chuyên khoa và đặt lịch với bệnh viện."
-              : "Chuyển sang bộ lọc \"Tất cả\" hoặc tiếp nhận lượt khám mới."}
-          </p>
         </div>
-      ) : (
-        <div className="space-y-3">
-          {visibleAppointments.map((ap) => {
-            const st = STATUS_META[ap.status] ?? { label: ap.status, cls: "badge-neutral" };
-            const stepIdx = PROGRESS_STEPS.indexOf(ap.status);
-            return (
-              <div key={ap.id} className="surface-card rounded-xl p-4 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-[var(--text-primary)]">
-                        Lượt #{ap.id}
-                      </span>
-                      <span className="font-mono text-[11px] px-2 py-0.5 rounded badge-neutral">
-                        {ap.patient_code}
-                      </span>
-                      <span className="text-sm font-bold text-[var(--text-primary)]">{ap.patient_name}</span>
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${st.cls}`}>
-                        {st.label}
-                      </span>
-                      {ap.priority === "URGENT" && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md badge-danger">
-                          <WarningOctagon size={11} weight="fill" aria-hidden="true" />
-                          ƯU TIÊN KHẨN
-                        </span>
-                      )}
+
+        {loading ? (
+          <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+            Đang tải hàng đợi khám chữa bệnh…
+          </div>
+        ) : viewMode === "kanban" ? (
+          /* ================= BẢNG KANBAN 3 CỘT LÂM SÀNG (0 HỘP LỒNG HỘP) ================= */
+          <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-default)]">
+            {kanbanColumns.map((col) => (
+              <div key={col.id} className="flex flex-col min-h-[380px]">
+                {/* Đầu cột Kanban */}
+                <div className="px-4 py-3 rail-tint border-b border-[var(--border-default)] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
+                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: col.dotColor }} />
+                      {col.title}
                     </div>
-                    <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-medium text-[var(--accent-brand-text)]">{ap.department_name}</span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                        <CalendarBlank size={12} aria-hidden="true" />
-                        {ap.preferred_date}
-                      </span>
-                      {ap.assigned_doctor_name && (
-                        <span className="inline-flex items-center gap-1">
-                          <Stethoscope size={12} aria-hidden="true" />
-                          {ap.assigned_doctor_name}
-                        </span>
-                      )}
-                      {ap.triage_nurse_name && (
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          Sàng lọc: {ap.triage_nurse_name}
-                        </span>
-                      )}
-                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{col.subtitle}</div>
                   </div>
-
-                  {/* Nút tác nghiệp theo đúng vai trò */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {canTriage && (ap.status === "WAITING" || ap.status === "TRIAGED") && (
-                      <button
-                        type="button"
-                        onClick={() => openTriageModal(ap)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] hover:text-[var(--accent-brand-text)] cursor-pointer"
-                      >
-                        <Heartbeat size={14} weight="duotone" aria-hidden="true" />
-                        {ap.status === "WAITING" ? "Tiếp nhận & Đo sinh hiệu" : "Cập nhật Triage"}
-                      </button>
-                    )}
-
-                    {canExamine && (ap.status === "TRIAGED" || ap.status === "IN_EXAM" || ap.status === "WAITING") && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (ap.status !== "IN_EXAM") {
-                            await handleQuickStatus(ap, "IN_EXAM");
-                          }
-                          onStartExamRecord({
-                            appointmentId: ap.id,
-                            patientId: ap.patient_id,
-                            vitalsRaw: ap.triage_vitals,
-                            chiefComplaint: ap.reason,
-                          });
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
-                      >
-                        <FileText size={14} weight="bold" aria-hidden="true" />
-                        Tiếp nhận &amp; Lập bệnh án
-                      </button>
-                    )}
-
-                    {ap.medical_record_id && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenRecord(ap.medical_record_id!)}
-                        className="inline-flex items-center gap-1.5 rounded-lg badge-brand px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                      >
-                        <CheckCircle size={14} weight="bold" aria-hidden="true" />
-                        Xem bệnh án #{ap.medical_record_id}
-                      </button>
-                    )}
-
-                    {ap.status === "WAITING" && (user.role === "PATIENT" || user.role === "ADMIN") && (
-                      <button
-                        type="button"
-                        onClick={() => void handleQuickStatus(ap, "CANCELLED")}
-                        className="rounded-lg border border-[var(--border-default)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--status-danger)] cursor-pointer"
-                      >
-                        Hủy lịch
-                      </button>
-                    )}
-                  </div>
+                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] tabular-nums">
+                    {col.items.length}
+                  </span>
                 </div>
 
-                {/* Lý do khám & Sinh hiệu sàng lọc */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                  <div className="surface-subtle rounded-lg p-2.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-0.5">
-                      Lý do khám / Triệu chứng bệnh nhân khai
-                    </div>
-                    <div className="text-[var(--text-primary)]">{ap.reason}</div>
-                  </div>
-
-                  {ap.triage_vitals ? (
-                    <div className="rounded-lg border border-[var(--accent-brand-border)] bg-[var(--accent-brand-soft)]/45 p-2.5">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-brand-text)] mb-0.5">
-                        Sinh hiệu sàng lọc (Điều dưỡng đã đo)
-                      </div>
-                      <div className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-                        {ap.triage_vitals}
-                      </div>
-                      {ap.triage_notes && (
-                        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">{ap.triage_notes}</div>
-                      )}
+                {/* Danh sách thẻ trong cột */}
+                <div className="p-3.5 space-y-3 flex-1 bg-[var(--bg-surface)]">
+                  {col.items.length === 0 ? (
+                    <div className="h-32 rounded-xl border border-dashed border-[var(--border-strong)] flex items-center justify-center text-center px-4 text-xs text-[var(--text-muted)]">
+                      Chưa có lượt khám nào ở bước này
                     </div>
                   ) : (
-                    <div className="surface-subtle rounded-lg p-2.5 flex items-center gap-2 text-[var(--text-muted)]">
-                      <Clock size={14} aria-hidden="true" />
-                      <span>Chưa đo dấu hiệu sinh tồn sàng lọc tại quầy Điều dưỡng.</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Thanh tiến trình 4 bước (ẩn khi hủy) */}
-                {ap.status !== "CANCELLED" && (
-                  <div className="grid grid-cols-4 gap-1.5 pt-1">
-                    {[
-                      { code: "WAITING", text: "1. Đặt lịch" },
-                      { code: "TRIAGED", text: "2. Điều dưỡng Triage" },
-                      { code: "IN_EXAM", text: "3. Bác sĩ khám" },
-                      { code: "COMPLETED", text: "4. Đã lưu bệnh án" },
-                    ].map((s, idx) => {
-                      const reached = stepIdx >= idx;
+                    col.items.map((ap) => {
+                      const st = STATUS_META[ap.status] ?? { label: ap.status, cls: "badge-neutral" };
                       return (
                         <div
-                          key={s.code}
-                          className={`rounded-md px-2 py-1 text-[10px] font-semibold text-center border ${
-                            reached
-                              ? "badge-brand"
-                              : "border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                          key={ap.id}
+                          className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
+                            ap.priority === "URGENT" && ap.status !== "COMPLETED"
+                              ? "border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]/30"
+                              : "border-[var(--border-default)] bg-[var(--bg-rail-tint)]/55 hover:border-[var(--border-strong)]"
                           }`}
                         >
-                          {s.text}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[11px] font-bold text-[var(--text-muted)]">
+                                  #{ap.id}
+                                </span>
+                                <span className="text-sm font-bold text-[var(--text-primary)] truncate">
+                                  {ap.patient_name}
+                                </span>
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded badge-neutral">
+                                  {ap.patient_code}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-x-2">
+                                <span className="font-medium text-[var(--accent-brand-text)]">
+                                  {ap.department_name}
+                                </span>
+                                <span className="font-mono">{ap.preferred_date}</span>
+                              </div>
+                            </div>
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              {ap.priority === "URGENT" && (
+                                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded badge-danger">
+                                  <WarningOctagon size={10} weight="fill" aria-hidden="true" />
+                                  KHẨN
+                                </span>
+                              )}
+                              {ap.status === "IN_EXAM" && (
+                                <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${st.cls}`}>
+                                  {st.label}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{ap.reason}</p>
+
+                          {ap.triage_vitals ? (
+                            <div className="pt-2 border-t border-[var(--border-default)] space-y-1">
+                              <div className="font-mono text-[11px] font-semibold text-[var(--accent-brand-text)]">
+                                {ap.triage_vitals}
+                              </div>
+                              {ap.assigned_doctor_name && (
+                                <div className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                                  <Stethoscope size={12} aria-hidden="true" />
+                                  {ap.assigned_doctor_name}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="pt-2 border-t border-[var(--border-default)] inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                              <Clock size={12} aria-hidden="true" />
+                              Chờ Điều dưỡng đo sinh hiệu
+                            </div>
+                          )}
+
+                          {/* Hành động nhanh trên thẻ Kanban */}
+                          <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                            {canTriage && (ap.status === "WAITING" || ap.status === "TRIAGED") && (
+                              <button
+                                type="button"
+                                onClick={() => openTriageModal(ap)}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
+                                  ap.status === "WAITING"
+                                    ? "bg-[var(--accent-brand)] text-white hover:bg-[var(--accent-brand-hover)]"
+                                    : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-brand)]"
+                                }`}
+                              >
+                                <Heartbeat size={13} weight="duotone" aria-hidden="true" />
+                                {ap.status === "WAITING" ? "Tiếp nhận & Đo sinh hiệu" : "Sửa Triage"}
+                              </button>
+                            )}
+
+                            {canExamine && (ap.status === "TRIAGED" || ap.status === "IN_EXAM") && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (ap.status !== "IN_EXAM") {
+                                    await handleQuickStatus(ap, "IN_EXAM");
+                                  }
+                                  onStartExamRecord({
+                                    appointmentId: ap.id,
+                                    patientId: ap.patient_id,
+                                    vitalsRaw: ap.triage_vitals,
+                                    chiefComplaint: ap.reason,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-brand)] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
+                              >
+                                <FileText size={13} weight="bold" aria-hidden="true" />
+                                Tiếp nhận &amp; Lập bệnh án
+                              </button>
+                            )}
+
+                            {ap.medical_record_id && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenRecord(ap.medical_record_id!)}
+                                className="inline-flex items-center gap-1 rounded-lg badge-brand px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <CheckCircle size={13} weight="bold" aria-hidden="true" />
+                                Xem bệnh án #{ap.medical_record_id}
+                              </button>
+                            )}
+
+                            {ap.status === "WAITING" && (user.role === "PATIENT" || user.role === "ADMIN") && (
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickStatus(ap, "CANCELLED")}
+                                className="rounded-lg border border-[var(--border-default)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
-                    })}
-                  </div>
-                )}
+                    })
+                  )}
+                </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            ))}
+          </div>
+        ) : (
+          /* ================= CHẾ ĐỘ DANH SÁCH LỌC ĐẦY ĐỦ ================= */
+          <div>
+            <div className="px-5 sm:px-6 py-2.5 rail-tint border-b border-[var(--border-default)] flex flex-wrap items-center gap-1.5">
+              {[
+                { id: "ACTIVE_QUEUE", label: "Hàng đợi đang mở" },
+                { id: "WAITING", label: "Chờ tiếp nhận" },
+                { id: "TRIAGED", label: "Đã sàng lọc" },
+                { id: "COMPLETED", label: "Đã hoàn tất" },
+                { id: "ALL", label: "Tất cả" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    statusFilter === tab.id
+                      ? "badge-brand"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {visibleAppointments.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  Không có lượt khám nào trong mục này
+                </div>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Chuyển sang bộ lọc “Tất cả” hoặc tiếp nhận lượt khám mới.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-default)]">
+                {visibleAppointments.map((ap) => {
+                  const st = STATUS_META[ap.status] ?? { label: ap.status, cls: "badge-neutral" };
+                  const stepIdx = PROGRESS_STEPS.indexOf(ap.status);
+                  return (
+                    <div key={ap.id} className="px-5 sm:px-6 py-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[var(--text-primary)]">
+                              Lượt #{ap.id}
+                            </span>
+                            <span className="font-mono text-[11px] px-2 py-0.5 rounded badge-neutral">
+                              {ap.patient_code}
+                            </span>
+                            <span className="text-sm font-bold text-[var(--text-primary)]">{ap.patient_name}</span>
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${st.cls}`}>
+                              {st.label}
+                            </span>
+                            {ap.priority === "URGENT" && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md badge-danger">
+                                <WarningOctagon size={11} weight="fill" aria-hidden="true" />
+                                ƯU TIÊN KHẨN
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <span className="font-medium text-[var(--accent-brand-text)]">{ap.department_name}</span>
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                              <CalendarBlank size={12} aria-hidden="true" />
+                              {ap.preferred_date}
+                            </span>
+                            {ap.assigned_doctor_name && (
+                              <span className="inline-flex items-center gap-1">
+                                <Stethoscope size={12} aria-hidden="true" />
+                                {ap.assigned_doctor_name}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canTriage && (ap.status === "WAITING" || ap.status === "TRIAGED") && (
+                            <button
+                              type="button"
+                              onClick={() => openTriageModal(ap)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-brand)] hover:text-[var(--accent-brand-text)] cursor-pointer"
+                            >
+                              <Heartbeat size={14} weight="duotone" aria-hidden="true" />
+                              {ap.status === "WAITING" ? "Tiếp nhận & Đo sinh hiệu" : "Cập nhật Triage"}
+                            </button>
+                          )}
+
+                          {canExamine && (ap.status === "TRIAGED" || ap.status === "IN_EXAM" || ap.status === "WAITING") && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (ap.status !== "IN_EXAM") {
+                                  await handleQuickStatus(ap, "IN_EXAM");
+                                }
+                                onStartExamRecord({
+                                  appointmentId: ap.id,
+                                  patientId: ap.patient_id,
+                                  vitalsRaw: ap.triage_vitals,
+                                  chiefComplaint: ap.reason,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
+                            >
+                              <FileText size={14} weight="bold" aria-hidden="true" />
+                              Tiếp nhận &amp; Lập bệnh án
+                            </button>
+                          )}
+
+                          {ap.medical_record_id && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenRecord(ap.medical_record_id!)}
+                              className="inline-flex items-center gap-1.5 rounded-lg badge-brand px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                            >
+                              <CheckCircle size={14} weight="bold" aria-hidden="true" />
+                              Xem bệnh án #{ap.medical_record_id}
+                            </button>
+                          )}
+
+                          {ap.status === "WAITING" && (user.role === "PATIENT" || user.role === "ADMIN") && (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickStatus(ap, "CANCELLED")}
+                              className="rounded-lg border border-[var(--border-default)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                            >
+                              Hủy lịch
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        <div className="text-[var(--text-primary)]">
+                          <span className="text-[11px] font-semibold text-[var(--text-muted)] mr-1.5">Lý do:</span>
+                          {ap.reason}
+                        </div>
+                        {ap.triage_vitals && (
+                          <div className="font-mono text-[11px] font-semibold text-[var(--accent-brand-text)]">
+                            Triage: {ap.triage_vitals}
+                          </div>
+                        )}
+                      </div>
+
+                      {ap.status !== "CANCELLED" && (
+                        <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                          {[
+                            { code: "WAITING", text: "1. Đặt lịch" },
+                            { code: "TRIAGED", text: "2. Điều dưỡng Triage" },
+                            { code: "IN_EXAM", text: "3. Bác sĩ khám" },
+                            { code: "COMPLETED", text: "4. Đã lưu bệnh án" },
+                          ].map((s, idx) => {
+                            const reached = stepIdx >= idx;
+                            return (
+                              <div
+                                key={s.code}
+                                className={`rounded-md px-2 py-1 text-[10px] font-semibold text-center border ${
+                                  reached
+                                    ? "badge-brand"
+                                    : "border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {s.text}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* MODAL ĐẶT LỊCH KHÁM MỚI */}
       <AnimatePresence>

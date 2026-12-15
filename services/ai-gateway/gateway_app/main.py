@@ -851,6 +851,7 @@ def create_gateway_app(
                 full_path.startswith("/api/v1/admin/")
                 or full_path.startswith("/api/v1/appointments")
                 or full_path == "/api/v1/records"
+                or full_path == "/api/v1/patients/me"
             )
         ):
             ctx_client.clear_cache()
