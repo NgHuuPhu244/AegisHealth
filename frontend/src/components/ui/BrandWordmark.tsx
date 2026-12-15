@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 interface BrandWordmarkProps {
   size?: "sm" | "md" | "lg";
   compact?: boolean;
-  inverted?: boolean;
+  tone?: "auto" | "inverted";
   className?: string;
 }
 
@@ -36,17 +36,18 @@ function TwinSparkles({ size }: { size: number }) {
 export function BrandWordmark({
   size = "sm",
   compact = false,
-  inverted = true,
+  tone = "auto",
   className = "",
 }: BrandWordmarkProps) {
-  const textColor = inverted ? "text-white" : "text-[var(--text-primary)]";
-  const sparkleColor = inverted ? "text-white" : "text-[var(--accent-brand)]";
+  const isInverted = tone === "inverted";
+  const textColor = isInverted ? "text-white" : "text-[var(--text-primary)]";
+  const sparkleColor = isInverted ? "text-teal-300" : "text-[var(--accent-brand)]";
 
   if (compact) {
     return (
       <span
         aria-label="aegishealth"
-        className={`inline-flex items-start select-none leading-none font-semibold tracking-[-0.04em] ${textColor} ${className}`}
+        className={`inline-flex items-start select-none leading-none font-bold tracking-[-0.045em] ${textColor} ${className}`}
       >
         <span className="text-[19px]">a</span>
         <span className={`-mt-1 -ml-0.5 ${sparkleColor}`}>
@@ -58,10 +59,10 @@ export function BrandWordmark({
 
   const scale =
     size === "lg"
-      ? { text: "text-[30px] sm:text-[34px]", sparkle: 24, offset: "-mt-2.5 -ml-0.5" }
+      ? { text: "text-[30px] sm:text-[34px]", sparkle: 23, offset: "-mt-2.5 -ml-0.5" }
       : size === "md"
-      ? { text: "text-[22px]", sparkle: 18, offset: "-mt-1.5 -ml-0.5" }
-      : { text: "text-[17px]", sparkle: 15, offset: "-mt-1.5 -ml-0.5" };
+      ? { text: "text-[22px]", sparkle: 17, offset: "-mt-1.5 -ml-0.5" }
+      : { text: "text-[18px]", sparkle: 15, offset: "-mt-1.5 -ml-0.5" };
 
   return (
     <span
@@ -69,7 +70,7 @@ export function BrandWordmark({
       className={`inline-flex items-start select-none leading-none ${className}`}
     >
       <span
-        className={`font-semibold lowercase tracking-[-0.035em] ${scale.text} ${textColor}`}
+        className={`font-bold lowercase tracking-[-0.042em] ${scale.text} ${textColor}`}
         style={{ fontFeatureSettings: '"ss01" 1, "cv01" 1' }}
       >
         aegishealth

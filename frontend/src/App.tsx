@@ -307,10 +307,10 @@ function AppShell() {
     const compact = !isMobileDrawer && sidebarCollapsed;
     return (
       <div className="flex flex-col h-full">
-        {/* Thẻ thương hiệu halftone aegishealth✦ */}
+        {/* Đầu thanh bên: căn thẳng hàng 52px với topbar — Sáng hòa nền sạch sẽ, Tối hiện ánh halftone */}
         <div
-          className={`shrink-0 p-2.5 border-b border-[var(--border-default)] ${
-            compact ? "flex justify-center" : ""
+          className={`sidebar-brand-zone shrink-0 h-[52px] border-b border-[var(--border-default)] flex items-center ${
+            compact ? "justify-center px-2" : "justify-between px-3.5 gap-2"
           }`}
         >
           {compact ? (
@@ -319,24 +319,21 @@ function AppShell() {
               onClick={() => setSidebarCollapsed(false)}
               title="aegishealth✦ — Mở rộng thanh bên"
               aria-label="Mở rộng thanh bên"
-              className="halftone-brand-panel h-10 w-10 rounded-xl border border-slate-700/70 flex items-center justify-center cursor-pointer hover:border-teal-400/60 transition-colors"
+              className="relative z-10 h-9 w-9 rounded-lg border border-transparent hover:border-[var(--accent-brand-border)] hover:bg-[var(--accent-brand-soft)] flex items-center justify-center cursor-pointer transition-colors"
             >
-              <BrandWordmark compact inverted className="relative z-10" />
+              <BrandWordmark compact tone="auto" />
             </button>
           ) : (
-            <div className="halftone-brand-panel rounded-xl border border-slate-700/70 px-3 py-2.5 flex items-start justify-between gap-2">
-              <div className="relative z-10 min-w-0 pt-0.5">
-                <BrandWordmark size="sm" inverted />
-                <div className="text-[10px] text-slate-300/80 mt-1 truncate">
-                  {isAdmin ? "EHR & AI API Security" : "Cổng Hồ sơ Y tế Điện tử"}
-                </div>
+            <>
+              <div className="relative z-10 min-w-0 flex items-center">
+                <BrandWordmark size="sm" tone="auto" />
               </div>
               {isMobileDrawer ? (
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
                   aria-label="Đóng trình đơn"
-                  className="relative z-10 rounded-md p-1 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                  className="relative z-10 rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
                 >
                   <X size={15} weight="bold" aria-hidden="true" />
                 </button>
@@ -346,12 +343,12 @@ function AppShell() {
                   onClick={() => setSidebarCollapsed(true)}
                   title="Thu gọn thanh bên"
                   aria-label="Thu gọn thanh bên"
-                  className="relative z-10 rounded-md p-1 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                  className="relative z-10 rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
                 >
                   <SidebarSimple size={15} weight="duotone" aria-hidden="true" />
                 </button>
               )}
-            </div>
+            </>
           )}
         </div>
 

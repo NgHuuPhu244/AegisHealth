@@ -176,8 +176,8 @@ export function NeumorphicAuthCard({
         >
           <div className="w-full max-w-[380px] mx-auto space-y-5">
             <div className="text-center space-y-2">
-              <div className="flex justify-center">
-                <BrandWordmark size="md" inverted={false} />
+              <div className="flex justify-center md:hidden">
+                <BrandWordmark size="md" tone="auto" />
               </div>
               <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
                 Đăng nhập AegisHealth
@@ -352,14 +352,14 @@ export function NeumorphicAuthCard({
         >
           <div className="w-full max-w-[380px] mx-auto space-y-4">
             <div className="text-center space-y-1.5">
-              <div className="flex justify-center">
-                <BrandWordmark size="md" inverted={false} />
+              <div className="flex justify-center md:hidden">
+                <BrandWordmark size="md" tone="auto" />
               </div>
               <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
                 Tạo tài khoản Bệnh nhân
               </h2>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Cấp tự động mã hồ sơ bệnh nhân (`PATIENT`) — bảo vệ bởi AI Security Gateway
+                Cấp tự động mã hồ sơ bệnh nhân (PATIENT) — bảo vệ bởi AI Security Gateway
               </p>
             </div>
 
@@ -479,8 +479,8 @@ export function NeumorphicAuthCard({
                   transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-4"
                 >
-                  <div className="inline-flex justify-center rounded-xl halftone-brand-panel px-4 py-2 border border-slate-700/70">
-                    <BrandWordmark size="sm" inverted className="relative z-10" />
+                  <div className="inline-flex justify-center rounded-xl auth-brand-pill px-4 py-2">
+                    <BrandWordmark size="sm" tone="auto" className="relative z-10" />
                   </div>
                   <h3 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
                     Chào bạn mới!
@@ -507,8 +507,8 @@ export function NeumorphicAuthCard({
                   transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-4"
                 >
-                  <div className="inline-flex justify-center rounded-xl halftone-brand-panel px-4 py-2 border border-slate-700/70">
-                    <BrandWordmark size="sm" inverted className="relative z-10" />
+                  <div className="inline-flex justify-center rounded-xl auth-brand-pill px-4 py-2">
+                    <BrandWordmark size="sm" tone="auto" className="relative z-10" />
                   </div>
                   <h3 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
                     Chào mừng trở lại!

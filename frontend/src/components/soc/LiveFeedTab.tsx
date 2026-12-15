@@ -106,19 +106,19 @@ const EventRow = memo(function EventRow({ ev, selected, isFresh, onSelect }: Row
         selected ? "bg-[var(--bg-selected)]" : "hover:bg-[var(--bg-hover)]"
       }`}
     >
-      <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] whitespace-nowrap">
+      <td className="py-2.5 pl-3 pr-2 font-mono text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
         <div>{ev.client_ip}</div>
         <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
           {new Date(ev.timestamp).toLocaleTimeString("vi-VN")}
         </div>
       </td>
-      <td className="py-2.5 px-3 max-w-[155px]">
-        <div className="font-medium text-[var(--text-primary)] truncate">
+      <td className="py-2.5 px-2 max-w-[124px]">
+        <div className="font-medium text-[var(--text-primary)] truncate" title={ev.user_email || "Ẩn danh"}>
           {ev.user_email || "Ẩn danh"}
         </div>
         <div className="text-[10px] font-mono text-[var(--text-muted)]">{ev.user_role}</div>
       </td>
-      <td className="py-2.5 px-3 font-mono text-[var(--text-primary)] max-w-[230px]">
+      <td className="py-2.5 px-2 font-mono text-[11px] text-[var(--text-primary)] max-w-[168px]">
         <div className="truncate" title={`${ev.method} ${ev.path}`}>
           <span className="font-semibold">{ev.method}</span> {ev.path}
         </div>
@@ -126,21 +126,21 @@ const EventRow = memo(function EventRow({ ev, selected, isFresh, onSelect }: Row
           HTTP {ev.status_code} · {ev.latency_ms} ms
         </div>
       </td>
-      <td className="py-2.5 px-3 whitespace-nowrap">
+      <td className="py-2.5 px-2 whitespace-nowrap">
         <span
-          className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold ${classBadgeClass(
+          className={`inline-flex items-center px-1.5 py-0.5 rounded-md font-mono text-[10px] font-semibold ${classBadgeClass(
             ev.predicted_class
           )}`}
         >
           {ev.predicted_class}
         </span>
       </td>
-      <td className="py-2.5 px-3 whitespace-nowrap">
-        <div className="flex items-center gap-2">
-          <span className="font-mono font-bold tabular-nums w-9 text-right" style={{ color: riskColor }}>
+      <td className="py-2.5 px-2 whitespace-nowrap">
+        <div className="flex items-center gap-1.5">
+          <span className="font-mono font-bold tabular-nums w-8 text-right" style={{ color: riskColor }}>
             {ev.risk_score.toFixed(1)}
           </span>
-          <span className="hidden sm:inline-block h-1.5 w-9 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+          <span className="hidden 2xl:inline-block h-1.5 w-8 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
             <span
               className="block h-full rounded-full"
               style={{ width: `${Math.min(100, Math.max(4, ev.risk_score))}%`, backgroundColor: riskColor }}
@@ -148,9 +148,9 @@ const EventRow = memo(function EventRow({ ev, selected, isFresh, onSelect }: Row
           </span>
         </div>
       </td>
-      <td className="py-2.5 px-3 whitespace-nowrap">
+      <td className="py-2.5 pl-2 pr-3 whitespace-nowrap">
         <span
-          className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold ${decisionBadgeClass(
+          className={`inline-flex items-center px-1.5 py-0.5 rounded-md font-mono text-[10px] font-semibold ${decisionBadgeClass(
             ev.decision
           )}`}
         >
@@ -619,12 +619,12 @@ export function LiveFeedTab({
             <table className="w-full text-left border-collapse text-xs">
               <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)] border-b border-[var(--border-default)] text-[var(--text-secondary)]">
                 <tr>
-                  <th className="py-2 px-3 font-semibold">IP &amp; Giờ</th>
-                  <th className="py-2 px-3 font-semibold">Tài khoản</th>
-                  <th className="py-2 px-3 font-semibold">API Endpoint</th>
-                  <th className="py-2 px-3 font-semibold">Phân loại AI</th>
-                  <th className="py-2 px-3 font-semibold">Mức rủi ro</th>
-                  <th className="py-2 px-3 font-semibold">Quyết định</th>
+                  <th className="py-2 pl-3 pr-2 font-semibold">IP &amp; Giờ</th>
+                  <th className="py-2 px-2 font-semibold">Tài khoản</th>
+                  <th className="py-2 px-2 font-semibold">API Endpoint</th>
+                  <th className="py-2 px-2 font-semibold">Phân loại AI</th>
+                  <th className="py-2 px-2 font-semibold">Rủi ro</th>
+                  <th className="py-2 pl-2 pr-3 font-semibold">Quyết định</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-default)]">
