@@ -9,7 +9,6 @@ import {
   List,
   Moon,
   Pulse,
-  ShieldCheck,
   SidebarSimple,
   SignOut,
   Sun,
@@ -19,6 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { EhrWorkspace, type EhrSubView } from "./components/EhrWorkspace";
 import { SocWorkspace, type SocSubTab } from "./components/SocWorkspace";
+import { BrandWordmark } from "./components/ui/BrandWordmark";
 import { ToastProvider, useToast } from "./components/ui/ToastProvider";
 import {
   getDefaultGatewayUrl,
@@ -182,48 +182,47 @@ function AppShell() {
     const compact = !isMobileDrawer && sidebarCollapsed;
     return (
       <div className="flex flex-col h-full">
-        {/* Thương hiệu */}
-        <div
-          className={`h-[52px] shrink-0 px-3 flex items-center border-b border-[var(--border-default)] ${
-            compact ? "justify-center" : "justify-between"
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-8 w-8 shrink-0 rounded-lg bg-[var(--accent-brand)] text-white flex items-center justify-center">
-              <ShieldCheck size={18} weight="fill" aria-hidden="true" />
-            </div>
-            {!compact && (
-              <div className="leading-tight min-w-0">
-                <div className="font-bold text-sm tracking-tight text-[var(--text-primary)] truncate">
-                  AegisHealth
-                </div>
-                <div className="text-[10px] text-[var(--text-muted)] truncate">
+        {/* Thẻ thương hiệu halftone aegishealth✦ */}
+        <div className={`shrink-0 p-2.5 border-b border-[var(--border-default)] ${compact ? "flex justify-center" : ""}`}>
+          {compact ? (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="aegishealth✦ — Mở rộng thanh bên"
+              aria-label="Mở rộng thanh bên"
+              className="halftone-brand-panel h-10 w-10 rounded-xl border border-slate-700/70 flex items-center justify-center cursor-pointer hover:border-teal-400/60 transition-colors"
+            >
+              <BrandWordmark compact inverted className="relative z-10" />
+            </button>
+          ) : (
+            <div className="halftone-brand-panel rounded-xl border border-slate-700/70 px-3 py-2.5 flex items-start justify-between gap-2">
+              <div className="relative z-10 min-w-0 pt-0.5">
+                <BrandWordmark size="sm" inverted />
+                <div className="text-[10px] text-slate-300/80 mt-1 truncate">
                   EHR &amp; AI API Security
                 </div>
               </div>
-            )}
-          </div>
-          {isMobileDrawer ? (
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label="Đóng trình đơn"
-              className="rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <X size={16} weight="bold" aria-hidden="true" />
-            </button>
-          ) : (
-            !compact && (
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed(true)}
-                title="Thu gọn thanh bên"
-                aria-label="Thu gọn thanh bên"
-                className="rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-              >
-                <SidebarSimple size={16} weight="duotone" aria-hidden="true" />
-              </button>
-            )
+              {isMobileDrawer ? (
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Đóng trình đơn"
+                  className="relative z-10 rounded-md p-1 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={15} weight="bold" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  title="Thu gọn thanh bên"
+                  aria-label="Thu gọn thanh bên"
+                  className="relative z-10 rounded-md p-1 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <SidebarSimple size={15} weight="duotone" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           )}
         </div>
 

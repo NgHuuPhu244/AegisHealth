@@ -228,6 +228,41 @@
   animation: flash-safe 0.9s ease-out 1;
 }
 
+/* Mảng nhận diện thương hiệu halftone dot-matrix lấy cảm hứng từ ảnh mẫu */
+.halftone-brand-panel {
+  position: relative;
+  overflow: hidden;
+  background-color: #070b14;
+  isolation: isolate;
+}
+
+.halftone-brand-panel::before {
+  content: "";
+  position: absolute;
+  inset: -4%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 68% 42% at 86% 18%, rgba(255, 248, 236, 0.9) 0%, rgba(186, 214, 240, 0.4) 40%, transparent 72%),
+    radial-gradient(ellipse 52% 36% at 8% 86%, rgba(244, 240, 232, 0.58) 0%, rgba(45, 212, 191, 0.24) 44%, transparent 72%),
+    radial-gradient(ellipse 46% 36% at 88% 78%, rgba(125, 178, 230, 0.34) 0%, transparent 70%),
+    linear-gradient(135deg, rgba(148, 163, 184, 0.14) 0%, rgba(7, 11, 20, 0) 45%, rgba(148, 163, 184, 0.12) 100%);
+  -webkit-mask-image: radial-gradient(circle, #000 1.35px, transparent 1.55px);
+  mask-image: radial-gradient(circle, #000 1.35px, transparent 1.55px);
+  -webkit-mask-size: 6px 6px;
+  mask-size: 6px 6px;
+  opacity: 0.92;
+}
+
+.halftone-brand-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(7, 11, 20, 0.42) 0%, rgba(7, 11, 20, 0.08) 60%, rgba(7, 11, 20, 0.35) 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .row-flash-danger,
   .row-flash-warn,
