@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import jwt
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EHR_ROOT = REPO_ROOT / "services" / "ehr-core"
@@ -36,6 +37,9 @@ def _make_client(
     login_max_failures_60s: int = 5,
     alert_webhook_url: str = "",
     webhook_transport: httpx.AsyncBaseTransport | None = None,
+    clock_hour: int = 10,
+    max_request_body_bytes: int = 1_048_576,
+    security_log_path: str = "",
 ) -> TestClient:
     ehr_settings = EhrSettings(
         ehr_host="127.0.0.1",
@@ -73,11 +77,14 @@ def _make_client(
         login_lockout_seconds=60,
         alert_webhook_url=alert_webhook_url,
         alert_webhook_min_risk=90.0,
+        max_request_body_bytes=max_request_body_bytes,
+        security_log_path=security_log_path,
     )
     gw_app = create_gateway_app(
         settings=gw_settings,
         ehr_transport=httpx.ASGITransport(app=ehr_app),
         webhook_transport=webhook_transport,
+        clock_hour_fn=lambda: clock_hour,
     )
     return TestClient(gw_app)
 
@@ -114,7 +121,7 @@ def test_nested_json_bopla_detected_and_blocked():
         nurse_token = _login(client, "dd.hoa@aegishealth.vn")
         res = client.patch(
             "/api/v1/records/1",
-            headers={"Authorization": f"Bearer {nurse_token}", "X-Demo-Hour": "10"},
+            headers={"Authorization": f"Bearer {nurse_token}"},
             json={
                 "vitals_summary": "HA 120/78 mmHg",
                 "metadata": {"nested_override": {"role": "ADMIN", "department_id": 3}},
@@ -156,7 +163,6 @@ def test_xff_spoofing_ignored_from_untrusted_peer():
             headers={
                 "Authorization": f"Bearer {doc_token}",
                 "X-Forwarded-For": "10.99.99.99",
-                "X-Demo-Hour": "10",
             },
         )
         events = client.get("/gateway/events").json()
@@ -169,7 +175,6 @@ def test_xff_spoofing_ignored_from_untrusted_peer():
             headers={
                 "Authorization": f"Bearer {doc_token}",
                 "X-Forwarded-For": "8.8.8.8",
-                "X-Demo-Hour": "10",
             },
         )
         assert blocked.status_code == 403
@@ -293,4 +298,110 @@ def test_critical_alert_webhook_dispatched_async_without_blocking():
         alg_none = f"{_b64url({'alg': 'none', 'typ': 'JWT'})}.{_b64url({'sub': '1', 'role': 'ADMIN'})}."
         res = client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {alg_none}"})
         assert res.status_code == 401
+
+
+def test_x_demo_hour_header_is_ignored_in_production():
+    """Giả sử đồng hồ thật của máy chủ là 02:00 sáng: kẻ tấn công gửi header X-Demo-Hour: 10 KHÔNG thể qua mặt off_shift_access."""
+    with _make_client(mode="ENFORCE", clock_hour=2) as client:
+        doc_token = _login(client, "bs.hung@aegishealth.vn")
+        res = client.get(
+            "/api/v1/records/8",
+            headers={
+                "Authorization": f"Bearer {doc_token}",
+                "X-Demo-Hour": "10",
+                "X-Internal-Service-Key": "spoofed-key",
+                "X-Aegis-Decision": "ALLOW",
+            },
+        )
+        assert res.status_code == 403
+        assert res.json()["predicted_class"] == "INSIDER_ABUSE"
+
+        events = client.get("/gateway/events", params={"predicted_class": "INSIDER_ABUSE"}).json()
+        assert len(events) >= 1
+        assert events[0]["features"]["off_shift_access"] == 1
+
+
+def test_oversized_body_rejected_413_and_phi_headers_enforced():
+    """Body vượt ngưỡng tối đa bị từ chối 413; mọi phản hồi PHI luôn gắn đầy đủ header bảo mật và Cache-Control: no-store."""
+    with _make_client(mode="ENFORCE", clock_hour=10, max_request_body_bytes=512) as client:
+        doc_token = _login(client, "bs.minh@aegishealth.vn")
+        headers = {"Authorization": f"Bearer {doc_token}"}
+
+        # 1. Phản hồi bệnh án hợp lệ phải gắn đầy đủ header chống cache PHI & bảo mật HTTP
+        ok = client.get("/api/v1/records/1", headers=headers)
+        assert ok.status_code == 200
+        assert ok.headers["Cache-Control"] == "no-store"
+        assert ok.headers["Pragma"] == "no-cache"
+        assert ok.headers["X-Content-Type-Options"] == "nosniff"
+        assert ok.headers["X-Frame-Options"] == "DENY"
+        assert ok.headers["Referrer-Policy"] == "no-referrer"
+
+        # 2. Gửi payload vượt quá 512 bytes -> bị chặn ngay 413 OVERSIZED_PAYLOAD
+        huge_body = {"vitals_summary": "A" * 1024}
+        rejected = client.patch("/api/v1/records/1", headers=headers, json=huge_body)
+        assert rejected.status_code == 413
+        assert rejected.headers["X-Aegis-Class"] == "OVERSIZED_PAYLOAD"
+        assert rejected.headers["X-Content-Type-Options"] == "nosniff"
+        assert rejected.headers["Cache-Control"] == "no-store"
+
+
+def test_audit_hash_chain_detects_direct_db_tampering(tmp_path: Path):
+    """Chuỗi băm SHA-256 hợp lệ khi vận hành thật, ghi đúng JSONL, và bắt chính xác dòng bị sửa trực tiếp bằng SQL."""
+    log_file = tmp_path / "aegis_security.jsonl"
+    with _make_client(mode="ENFORCE", clock_hour=10, security_log_path=str(log_file)) as client:
+        assert client.get("/gateway/health").json()["security_log_enabled"] is True
+
+        doc_token = _login(client, "bs.minh@aegishealth.vn")
+        pt_token = _login(client, "bn.an@aegishealth.vn")
+        client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {doc_token}"})
+        client.get("/api/v1/records/3", headers={"Authorization": f"Bearer {pt_token}"})
+
+        # 1. Chuỗi băm nguyên vẹn trước khi có can thiệp trái phép
+        clean = client.get("/gateway/audit/verify").json()
+        assert clean["valid"] is True
+        assert clean["checked_events"] >= 4
+        assert clean["broken_event_ids"] == []
+        assert clean["latest_hash"] is not None
+
+        # 2. Kiểm chứng file JSONL đã ghi sự kiện cảnh báo/chặn kèm event_hash
+        lines = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(lines) >= 1
+        parsed_line = json.loads(lines[-1])
+        assert parsed_line["predicted_class"] == "BOLA_IDOR"
+        assert parsed_line["event_hash"]
+
+        # 3. Giả lập kẻ tấn công đột nhập DB chạy SQL UPDATE để che giấu vết BOLA
+        bola_ev_id = client.get("/gateway/events", params={"predicted_class": "BOLA_IDOR"}).json()[0]["id"]
+        with client.app.state.soc_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE security_events SET risk_score = 0.0, decision = 'ALLOW' WHERE id = :eid"),
+                {"eid": bola_ev_id},
+            )
+
+        tampered = client.get("/gateway/audit/verify").json()
+        assert tampered["valid"] is False
+        assert bola_ev_id in tampered["broken_event_ids"]
+
+
+def test_active_sessions_snapshot_reflects_live_window():
+    """Endpoint /gateway/sessions/active phản ánh đúng các actor đang hoạt động trong cửa sổ trượt 60s."""
+    with _make_client(mode="MONITOR", clock_hour=10) as client:
+        pt_token = _login(client, "bn.an@aegishealth.vn")
+        doc_token = _login(client, "bs.minh@aegishealth.vn")
+
+        client.get("/api/v1/records/2", headers={"Authorization": f"Bearer {pt_token}"})
+        client.get("/api/v1/records/3", headers={"Authorization": f"Bearer {pt_token}"})
+        client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {doc_token}"})
+
+        snap = client.get("/gateway/sessions/active").json()
+        assert snap["window_seconds"] == 60.0
+        assert snap["active_actor_count"] >= 2
+
+        by_email = {a["user_email"]: a for a in snap["actors"] if a["user_email"]}
+        assert "bn.an@aegishealth.vn" in by_email
+        assert by_email["bn.an@aegishealth.vn"]["req_count_60s"] == 2
+        assert by_email["bn.an@aegishealth.vn"]["unique_resource_ids_60s"] == 2
+        assert by_email["bn.an@aegishealth.vn"]["owner_mismatch_ratio_60s"] == 1.0
+        assert "bs.minh@aegishealth.vn" in by_email
+        assert by_email["bs.minh@aegishealth.vn"]["req_count_60s"] == 1
 

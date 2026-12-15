@@ -41,6 +41,8 @@ class GatewaySettings:
     login_lockout_seconds: int = 60
     alert_webhook_url: str = ""
     alert_webhook_min_risk: float = 90.0
+    max_request_body_bytes: int = 1_048_576
+    security_log_path: str = ""
 
     @property
     def database_url(self) -> str:
@@ -100,4 +102,9 @@ def get_gateway_settings() -> GatewaySettings:
         login_lockout_seconds=int(os.getenv("LOGIN_LOCKOUT_SECONDS", "60")),
         alert_webhook_url=os.getenv("ALERT_WEBHOOK_URL", "").strip(),
         alert_webhook_min_risk=float(os.getenv("ALERT_WEBHOOK_MIN_RISK", "90")),
+        max_request_body_bytes=int(os.getenv("MAX_REQUEST_BODY_BYTES", "1048576")),
+        security_log_path=os.getenv(
+            "SECURITY_LOG_PATH",
+            str(PROJECT_ROOT / "services" / "ai-gateway" / "logs" / "aegis_security.jsonl"),
+        ).strip(),
     )

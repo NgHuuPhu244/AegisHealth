@@ -9,7 +9,7 @@ from .database import SocBase
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(timezone.utc).replace(microsecond=0)
 
 
 class SecurityEvent(SocBase):
@@ -36,6 +36,8 @@ class SecurityEvent(SocBase):
     ml_details_json: Mapped[str] = mapped_column(Text, default="{}")
     analyst_label: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     analyst_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    event_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
 
 class BlockedIP(SocBase):

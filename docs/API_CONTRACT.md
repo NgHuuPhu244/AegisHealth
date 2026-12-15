@@ -99,7 +99,9 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
 | `GET` | `/gateway/ablation` | Kết quả Ablation Study 5-Fold GroupKFold (10 Static vs 8 Window vs 18 Hybrid features) |
 | `GET` | `/gateway/benchmark` | Kết quả đo hiệu năng P50/P95/P99 & throughput (`benchmark.json`) |
 | `POST` | `/gateway/reload-model` | Nạp lại gói model `aegis_ensemble.joblib` vào RAM không cần khởi động lại Gateway |
-| `GET` / `PATCH` | `/gateway/lab-config` | Proxy sang EHR `/internal/lab-config` để bật/tắt cấu hình lỗ hổng ngay trên SOC |
+| `GET` / `PATCH` | `/gateway/lab-config` | *(Deprecated)* Tạm giữ proxy sang EHR `/internal/lab-config` cho đến khi toàn nhóm gỡ đồng bộ |
+| `GET` | `/gateway/audit/verify` | Kiểm tra toàn vẹn chuỗi băm SHA-256 trên bảng `security_events` (phát hiện sửa/xóa log trực tiếp trong DB) |
+| `GET` | `/gateway/sessions/active` | Giám sát trực tiếp các actor (`user`/`IP`) đang hoạt động trong cửa sổ trượt 60s gần nhất |
 | `WS` | `/ws/telemetry` | Kênh WebSocket phát sự kiện real-time mỗi khi có request đi qua Gateway |
 
 ### Định dạng sự kiện WebSocket (`/ws/telemetry`)
@@ -140,13 +142,16 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
       "iforest_anomaly_score": 87.2
     },
     "analyst_label": null,
-    "analyst_note": null
+    "analyst_note": null,
+    "event_hash": "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3..."
   }
 }
 ```
 
-Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `BRUTE_FORCE_LOGIN`, `REVOKED_SESSION`, `BLOCKED_IP`.
+Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `BRUTE_FORCE_LOGIN`, `OVERSIZED_PAYLOAD`, `REVOKED_SESSION`, `BLOCKED_IP`.
 
 Các giá trị `decision` hợp lệ: `ALLOW`, `ALERT`, `BLOCK`, `BLOCK_AND_REVOKE`, `REVOKED_TOKEN`, `IP_BLOCKED`, `RATE_LIMITED` (`HTTP 429` + `Retry-After`).
 
-> **Bảo vệ Control Plane SOC (`/gateway/*`):** Khi đặt `SOC_AUTH_REQUIRED=true` trong `.env`, các endpoint thay đổi cấu hình (`PATCH /gateway/policy`, `DELETE /gateway/events`, `POST/DELETE /gateway/revoked-tokens`, `POST/DELETE /gateway/blocked-ips`, `PATCH /gateway/lab-config`, `PATCH /gateway/events/{id}/feedback`, `POST /gateway/reload-model`) yêu cầu `Authorization: Bearer <ADMIN_JWT>` hoặc header `X-SOC-Admin-Key`.
+> **Bảo vệ sản phẩm thực tế & Control Plane SOC:**
+> - AI Gateway **không đọc bất kỳ header giả lập giờ/demo nào** (luôn dùng đồng hồ máy chủ thật), tự lọc header nội bộ giả mạo (`X-Internal-Service-Key`, `X-Aegis-*`), giới hạn kích thước body (`MAX_REQUEST_BODY_BYTES`, mặc định 1MB → `413`), và tự động gắn header chống lưu đệm dữ liệu y tế (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`).
+> - Khi đặt `SOC_AUTH_REQUIRED=true` trong `.env`, các endpoint thay đổi cấu hình (`PATCH /gateway/policy`, `DELETE /gateway/events`, `POST/DELETE /gateway/revoked-tokens`, `POST/DELETE /gateway/blocked-ips`, `PATCH /gateway/lab-config`, `PATCH /gateway/events/{id}/feedback`, `POST /gateway/reload-model`) yêu cầu `Authorization: Bearer <ADMIN_JWT>` hoặc header `X-SOC-Admin-Key`.

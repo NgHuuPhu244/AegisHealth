@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -31,7 +32,12 @@ SHARED_SECRET = "test-ml-jwt-secret-key-at-least-32-bytes"
 SHARED_INTERNAL_KEY = "test-ml-internal-key"
 
 
-def _build_inprocess_ml_client(model_path: Path, reports_dir: Path, mode: str = "ENFORCE") -> TestClient:
+def _build_inprocess_ml_client(
+    model_path: Path,
+    reports_dir: Path,
+    mode: str = "ENFORCE",
+    clock_hour_fn: Callable[[], int] | None = None,
+) -> TestClient:
     ehr_settings = EhrSettings(
         ehr_host="127.0.0.1",
         ehr_port=8001,
@@ -64,7 +70,11 @@ def _build_inprocess_ml_client(model_path: Path, reports_dir: Path, mode: str = 
         ml_metrics_path=str(reports_dir / "metrics.json"),
         ml_reports_dir=str(reports_dir),
     )
-    gw_app = create_gateway_app(settings=gw_settings, ehr_transport=httpx.ASGITransport(app=ehr_app))
+    gw_app = create_gateway_app(
+        settings=gw_settings,
+        ehr_transport=httpx.ASGITransport(app=ehr_app),
+        clock_hour_fn=clock_hour_fn,
+    )
     return TestClient(gw_app)
 
 
@@ -103,7 +113,10 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
     assert metrics["zero_day_evaluation"]["roc_auc"] >= 0.90
     assert metrics["zero_day_evaluation"]["detection_rate"] >= 0.80
 
-    with _build_inprocess_ml_client(model_joblib, reports_dir, mode="ENFORCE") as client:
+    sim_clock = {"hour": 10}
+    with _build_inprocess_ml_client(
+        model_joblib, reports_dir, mode="ENFORCE", clock_hour_fn=lambda: sim_clock["hour"]
+    ) as client:
         health = client.get("/gateway/health").json()
         assert health["model_engine"] == "ml-ensemble-iforest-rf"
 
@@ -129,7 +142,7 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
             "/api/v1/auth/login", json={"email": "bs.minh@aegishealth.vn", "password": "Aegis@123"}
         ).json()["access_token"]
         t0 = time.perf_counter()
-        ok1 = client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {doc_token}", "X-Demo-Hour": "10"})
+        ok1 = client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {doc_token}"})
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert ok1.status_code == 200
         assert ok1.headers["X-Aegis-Class"] == "NORMAL"
@@ -137,7 +150,7 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
         assert elapsed_ms < 250.0
 
         time.sleep(0.35)
-        ok2 = client.get("/api/v1/records/2", headers={"Authorization": f"Bearer {doc_token}", "X-Demo-Hour": "10"})
+        ok2 = client.get("/api/v1/records/2", headers={"Authorization": f"Bearer {doc_token}"})
         assert ok2.status_code == 200
         assert ok2.headers["X-Aegis-Class"] == "NORMAL"
         assert ok2.headers["X-Aegis-Decision"] == "ALLOW"
@@ -151,14 +164,16 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
         assert bola.json()["predicted_class"] == "BOLA_IDOR"
         assert any("Random Forest" in r for r in bola.json()["reasons"])
 
-        # 3. Insider Doctor -> BLOCK
+        # 3. Insider Doctor (ngoài ca trực lúc 02:00) -> BLOCK
+        sim_clock["hour"] = 2
         insider_token = client.post(
             "/api/v1/auth/login", json={"email": "bs.hung@aegishealth.vn", "password": "Aegis@123"}
         ).json()["access_token"]
         ins = client.get(
             "/api/v1/records/8",
-            headers={"Authorization": f"Bearer {insider_token}", "X-Demo-Hour": "2"},
+            headers={"Authorization": f"Bearer {insider_token}"},
         )
+        sim_clock["hour"] = 10
         assert ins.status_code == 403
         assert ins.json()["predicted_class"] == "INSIDER_ABUSE"
 
@@ -228,7 +243,6 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
             headers={
                 "Authorization": f"Bearer {doc_token}",
                 "X-Forwarded-For": "192.168.1.99",
-                "X-Demo-Hour": "10",
             },
         )
         assert blocked_req.status_code == 403
@@ -242,7 +256,6 @@ def test_ml_training_zeroday_and_soc_analytics_end_to_end(tmp_path: Path):
             headers={
                 "Authorization": f"Bearer {doc_token}",
                 "X-Forwarded-For": "192.168.1.99",
-                "X-Demo-Hour": "10",
             },
         )
         assert restored_req.status_code == 200
@@ -322,7 +335,7 @@ def test_idempotent_schema_migration_adds_ml_details_column(tmp_path: Path):
 
     ensure_soc_schema_migrations(engine)
     cols = {c["name"] for c in inspect(engine).get_columns("security_events")}
-    assert {"ml_details_json", "analyst_label", "analyst_note"}.issubset(cols)
+    assert {"ml_details_json", "analyst_label", "analyst_note", "prev_hash", "event_hash"}.issubset(cols)
 
     # Gọi lần 2 vẫn an toàn (idempotent)
     ensure_soc_schema_migrations(engine)

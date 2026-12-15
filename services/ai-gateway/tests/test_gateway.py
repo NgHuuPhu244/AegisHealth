@@ -24,7 +24,7 @@ SHARED_SECRET = "test-shared-jwt-secret-at-least-32-bytes"
 SHARED_INTERNAL_KEY = "test-shared-internal-key"
 
 
-def _make_gateway_with_inprocess_ehr(default_mode: str = "MONITOR") -> TestClient:
+def _make_gateway_with_inprocess_ehr(default_mode: str = "MONITOR", clock_hour: int = 10) -> TestClient:
     ehr_settings = EhrSettings(
         ehr_host="127.0.0.1",
         ehr_port=8001,
@@ -56,7 +56,7 @@ def _make_gateway_with_inprocess_ehr(default_mode: str = "MONITOR") -> TestClien
         ml_model_path="",
     )
     transport = httpx.ASGITransport(app=ehr_app)
-    gw_app = create_gateway_app(settings=gw_settings, ehr_transport=transport)
+    gw_app = create_gateway_app(settings=gw_settings, ehr_transport=transport, clock_hour_fn=lambda: clock_hour)
     return TestClient(gw_app)
 
 
@@ -76,7 +76,7 @@ def test_gateway_health_and_normal_doctor_access():
         # Truy cập hồ sơ bệnh nhân #1 đúng phụ trách, trong giờ trực (10h)
         rec = client.get(
             "/api/v1/records/1",
-            headers={"Authorization": f"Bearer {doc_token}", "X-Demo-Hour": "10"},
+            headers={"Authorization": f"Bearer {doc_token}"},
         )
         assert rec.status_code == 200
         assert rec.headers["X-Aegis-Decision"] == "ALLOW"
@@ -114,9 +114,9 @@ def test_bola_detected_in_monitor_and_blocked_revoked_in_enforce():
 
 
 def test_bfla_and_bopla_blocked_in_enforce():
-    with _make_gateway_with_inprocess_ehr("ENFORCE") as client:
+    with _make_gateway_with_inprocess_ehr("ENFORCE", clock_hour=10) as client:
         nurse_token = _login(client, "dd.hoa@aegishealth.vn")
-        headers = {"Authorization": f"Bearer {nurse_token}", "X-Demo-Hour": "10"}
+        headers = {"Authorization": f"Bearer {nurse_token}"}
 
         # BFLA: Điều dưỡng gọi export toàn bộ hồ sơ của Admin và gọi API kê đơn của Bác sĩ
         bfla = client.get("/api/v1/admin/export-records", headers=headers)
@@ -140,7 +140,7 @@ def test_bfla_and_bopla_blocked_in_enforce():
         doc_token = _login(client, "bs.minh@aegishealth.vn")
         doc_rx = client.post(
             "/api/v1/prescriptions",
-            headers={"Authorization": f"Bearer {doc_token}", "X-Demo-Hour": "10"},
+            headers={"Authorization": f"Bearer {doc_token}"},
             json={
                 "patient_id": 1,
                 "medication_name": "Amlodipine 5mg",
@@ -163,10 +163,10 @@ def test_bfla_and_bopla_blocked_in_enforce():
 
 
 def test_insider_doctor_cross_department_off_shift_detected():
-    with _make_gateway_with_inprocess_ehr("ENFORCE") as client:
+    with _make_gateway_with_inprocess_ehr("ENFORCE", clock_hour=2) as client:
         # BS. Hùng (Khoa Nhi) cào hồ sơ bảo mật cao Khoa Tâm thần lúc 02:00 sáng (ngoài ca trực)
         doc_token = _login(client, "bs.hung@aegishealth.vn")
-        headers = {"Authorization": f"Bearer {doc_token}", "X-Demo-Hour": "2"}
+        headers = {"Authorization": f"Bearer {doc_token}"}
 
         res = client.get("/api/v1/records/8", headers=headers)
         assert res.status_code == 403

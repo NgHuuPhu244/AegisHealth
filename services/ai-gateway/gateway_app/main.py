@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -12,15 +13,16 @@ import jwt
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import desc, select
 
 from .alert_notifier import AlertWebhookNotifier
+from .audit_chain import GENESIS_HASH, SecurityFileLogger, compute_event_hash
 from .auth_guard import LoginBruteForceGuard
 from .config import GatewaySettings, get_gateway_settings
 from .context_client import EhrContextClient
 from .database import SocBase, ensure_mysql_database_exists, ensure_soc_schema_migrations, make_soc_session_factory
 from .detector import HybridRiskEngine
-from .models import BlockedIP, RevokedToken, SecurityEvent
+from .models import BlockedIP, RevokedToken, SecurityEvent, utc_now
 from .routers import soc
 from .window_tracker import SlidingWindowTracker, canonicalize_api_path, parse_resource_target
 from .ws_manager import TelemetryWsManager
@@ -37,6 +39,34 @@ HOP_BY_HOP_HEADERS = {
     "upgrade",
     "content-length",
 }
+
+STRIPPED_INCOMING_HEADERS = {
+    "x-internal-service-key",
+    "x-aegis-gateway",
+    "x-aegis-decision",
+    "x-aegis-risk-score",
+    "x-aegis-class",
+    "x-demo-hour",
+}
+
+PHI_PATH_PREFIXES = (
+    "/api/v1/records",
+    "/api/v1/lab-results",
+    "/api/v1/patients",
+    "/api/v1/prescriptions",
+    "/api/v1/admin/",
+)
+
+
+def _apply_security_headers(headers: dict[str, str], path: str) -> dict[str, str]:
+    """Gắn các HTTP security headers chuẩn y tế (HIPAA/OWASP) và tắt lưu đệm trình duyệt với endpoint PHI."""
+    headers["X-Content-Type-Options"] = "nosniff"
+    headers["X-Frame-Options"] = "DENY"
+    headers["Referrer-Policy"] = "no-referrer"
+    if any(path.startswith(prefix) for prefix in PHI_PATH_PREFIXES):
+        headers["Cache-Control"] = "no-store"
+        headers["Pragma"] = "no-cache"
+    return headers
 
 
 @dataclass
@@ -105,11 +135,12 @@ def create_gateway_app(
     settings: GatewaySettings | None = None,
     ehr_transport: httpx.AsyncBaseTransport | None = None,
     webhook_transport: httpx.AsyncBaseTransport | None = None,
+    clock_hour_fn: Callable[[], int] | None = None,
 ) -> FastAPI:
     cfg = settings or get_gateway_settings()
     engine, session_local = make_soc_session_factory(cfg.database_url)
     detector = HybridRiskEngine(ml_model_path=cfg.ml_model_path)
-    window_tracker = SlidingWindowTracker(window_seconds=60.0)
+    window_tracker = SlidingWindowTracker(window_seconds=60.0, clock_hour_fn=clock_hour_fn)
     auth_guard = LoginBruteForceGuard(
         max_failures=cfg.login_max_failures_60s,
         window_seconds=60.0,
@@ -120,6 +151,8 @@ def create_gateway_app(
         min_risk=cfg.alert_webhook_min_risk,
         transport=webhook_transport,
     )
+    security_logger = SecurityFileLogger(cfg.security_log_path)
+    audit_lock = asyncio.Lock()
     ws_manager = TelemetryWsManager()
     bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -144,6 +177,7 @@ def create_gateway_app(
         )
         yield
         await http_client.aclose()
+        security_logger.close()
         engine.dispose()
 
     application = FastAPI(
@@ -159,6 +193,7 @@ def create_gateway_app(
     application.state.window_tracker = window_tracker
     application.state.auth_guard = auth_guard
     application.state.alert_notifier = alert_notifier
+    application.state.security_logger = security_logger
     application.state.ws_manager = ws_manager
     application.state.bg_tasks = bg_tasks
 
@@ -193,7 +228,68 @@ def create_gateway_app(
         raw_full_path = f"/api/v1/{proxy_path}"
         full_path = canonicalize_api_path(raw_full_path)
         client_ip = _extract_client_ip(request, cfg.trusted_proxy_ips)
-        raw_body = await request.body()
+
+        # Kiểm soát kích thước payload ngay tại biên Reverse Proxy (chống DoS bộ phân tích JSON/BOPLA)
+        declared_length: int | None = None
+        raw_content_length = request.headers.get("content-length")
+        if raw_content_length and raw_content_length.strip().isdigit():
+            declared_length = int(raw_content_length.strip())
+
+        if declared_length is not None and declared_length > cfg.max_request_body_bytes:
+            payload_size = declared_length
+            raw_body = b""
+        else:
+            raw_body = await request.body()
+            payload_size = len(raw_body)
+
+        if payload_size > cfg.max_request_body_bytes:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            with session_local() as db:
+                policy = soc.get_or_create_policy(
+                    db, cfg.default_security_mode, cfg.alert_threshold, cfg.block_threshold, cfg.auto_revoke_threshold
+                )
+                current_mode = policy.mode
+            event_payload = await _persist_and_broadcast(
+                session_local=session_local,
+                ws_manager=ws_manager,
+                security_logger=security_logger,
+                audit_lock=audit_lock,
+                client_ip=client_ip,
+                method=request.method,
+                path=full_path,
+                status_code=413,
+                user_id=None,
+                user_email=None,
+                user_role="ANON",
+                jti=None,
+                risk_score=80.0,
+                predicted_class="OVERSIZED_PAYLOAD",
+                decision="BLOCK",
+                security_mode=current_mode,
+                model_engine=detector.model_engine,
+                latency_ms=latency_ms,
+                reasons=[
+                    f"Kích thước body ({payload_size} bytes) vượt quá giới hạn tối đa {cfg.max_request_body_bytes} bytes"
+                ],
+                features={},
+            )
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "detail": f"Payload quá lớn ({payload_size} bytes > giới hạn {cfg.max_request_body_bytes} bytes).",
+                    "decision": "BLOCK",
+                    "predicted_class": "OVERSIZED_PAYLOAD",
+                    "event_id": event_payload["id"],
+                },
+                headers=_apply_security_headers(
+                    {
+                        "X-Aegis-Decision": "BLOCK",
+                        "X-Aegis-Risk-Score": "80.0",
+                        "X-Aegis-Class": "OVERSIZED_PAYLOAD",
+                    },
+                    full_path,
+                ),
+            )
 
         body_json: dict[str, Any] | list[Any] | None = None
         if raw_body and "application/json" in request.headers.get("content-type", "").lower():
@@ -233,6 +329,8 @@ def create_gateway_app(
             event_payload = await _persist_and_broadcast(
                 session_local=session_local,
                 ws_manager=ws_manager,
+                security_logger=security_logger,
+                audit_lock=audit_lock,
                 client_ip=client_ip,
                 method=request.method,
                 path=full_path,
@@ -258,11 +356,14 @@ def create_gateway_app(
                     "reason": blocked_ip_row.reason,
                     "event_id": event_payload["id"],
                 },
-                headers={
-                    "X-Aegis-Decision": "IP_BLOCKED",
-                    "X-Aegis-Risk-Score": "100.0",
-                    "X-Aegis-Class": "BLOCKED_IP",
-                },
+                headers=_apply_security_headers(
+                    {
+                        "X-Aegis-Decision": "IP_BLOCKED",
+                        "X-Aegis-Risk-Score": "100.0",
+                        "X-Aegis-Class": "BLOCKED_IP",
+                    },
+                    full_path,
+                ),
             )
 
         # 0.25. Chống Brute-Force / Password Spraying tại POST /api/v1/auth/login (OWASP API2:2023)
@@ -285,6 +386,8 @@ def create_gateway_app(
                     ws_manager=ws_manager,
                     alert_notifier=alert_notifier,
                     bg_tasks=bg_tasks,
+                    security_logger=security_logger,
+                    audit_lock=audit_lock,
                     client_ip=client_ip,
                     method=request.method,
                     path=full_path,
@@ -312,12 +415,15 @@ def create_gateway_app(
                         "retry_after_seconds": retry_after,
                         "event_id": event_payload["id"],
                     },
-                    headers={
-                        "Retry-After": str(retry_after),
-                        "X-Aegis-Decision": "RATE_LIMITED",
-                        "X-Aegis-Risk-Score": "92.0",
-                        "X-Aegis-Class": "BRUTE_FORCE_LOGIN",
-                    },
+                    headers=_apply_security_headers(
+                        {
+                            "Retry-After": str(retry_after),
+                            "X-Aegis-Decision": "RATE_LIMITED",
+                            "X-Aegis-Risk-Score": "92.0",
+                            "X-Aegis-Class": "BRUTE_FORCE_LOGIN",
+                        },
+                        full_path,
+                    ),
                 )
 
         # 0.5. Phát hiện giả mạo chữ ký JWT / tấn công alg:none (OWASP API2:2023)
@@ -335,6 +441,8 @@ def create_gateway_app(
                     ws_manager=ws_manager,
                     alert_notifier=alert_notifier,
                     bg_tasks=bg_tasks,
+                    security_logger=security_logger,
+                    audit_lock=audit_lock,
                     client_ip=client_ip,
                     method=request.method,
                     path=full_path,
@@ -362,11 +470,14 @@ def create_gateway_app(
                         "reasons": tamper_reasons,
                         "event_id": event_payload["id"],
                     },
-                    headers={
-                        "X-Aegis-Decision": "BLOCK",
-                        "X-Aegis-Risk-Score": "95.0",
-                        "X-Aegis-Class": "JWT_TAMPERING",
-                    },
+                    headers=_apply_security_headers(
+                        {
+                            "X-Aegis-Decision": "BLOCK",
+                            "X-Aegis-Risk-Score": "95.0",
+                            "X-Aegis-Class": "JWT_TAMPERING",
+                        },
+                        full_path,
+                    ),
                 )
 
         if revoked_row is not None:
@@ -374,6 +485,8 @@ def create_gateway_app(
             event_payload = await _persist_and_broadcast(
                 session_local=session_local,
                 ws_manager=ws_manager,
+                security_logger=security_logger,
+                audit_lock=audit_lock,
                 client_ip=client_ip,
                 method=request.method,
                 path=full_path,
@@ -398,7 +511,10 @@ def create_gateway_app(
                     "event_id": event_payload["id"],
                     "reason": revoked_row.reason,
                 },
-                headers={"X-Aegis-Decision": "REVOKED_TOKEN", "X-Aegis-Risk-Score": "100.0"},
+                headers=_apply_security_headers(
+                    {"X-Aegis-Decision": "REVOKED_TOKEN", "X-Aegis-Risk-Score": "100.0"},
+                    full_path,
+                ),
             )
 
         # 2. Tra cứu ngữ cảnh bệnh viện từ EHR Internal Context API (có TTL cache)
@@ -411,15 +527,7 @@ def create_gateway_app(
             else None
         )
 
-        # Hỗ trợ header tùy chọn X-Demo-Hour (0..23) để kiểm thử ca trực đêm khi demo ban ngày
-        simulated_hour: int | None = None
-        raw_sim_hour = request.headers.get("x-demo-hour")
-        if raw_sim_hour and raw_sim_hour.isdigit():
-            h = int(raw_sim_hour)
-            if 0 <= h <= 23:
-                simulated_hour = h
-
-        # 3. Trích xuất 18 đặc trưng hành vi cửa sổ trượt 60s
+        # 3. Trích xuất 18 đặc trưng hành vi cửa sổ trượt 60s (luôn dùng giờ thật của máy chủ)
         actor_key = f"user:{user_id}" if user_id is not None else f"ip:{client_ip}"
         features, window_sample = window_tracker.extract_features(
             actor_key=actor_key,
@@ -430,7 +538,8 @@ def create_gateway_app(
             resource_ctx=resource_ctx,
             resource_id=resource_id,
             body_json=body_json,
-            simulated_hour=simulated_hour,
+            client_ip=client_ip,
+            user_email=user_email,
         )
 
         # 4. Chấm điểm rủi ro & giải thích AI
@@ -482,6 +591,8 @@ def create_gateway_app(
                 ws_manager=ws_manager,
                 alert_notifier=alert_notifier,
                 bg_tasks=bg_tasks,
+                security_logger=security_logger,
+                audit_lock=audit_lock,
                 client_ip=client_ip,
                 method=request.method,
                 path=full_path,
@@ -510,16 +621,21 @@ def create_gateway_app(
                     "reasons": detection.reasons,
                     "event_id": event_payload["id"],
                 },
-                headers={
-                    "X-Aegis-Decision": decision,
-                    "X-Aegis-Risk-Score": str(detection.risk_score),
-                    "X-Aegis-Class": detection.predicted_class,
-                },
+                headers=_apply_security_headers(
+                    {
+                        "X-Aegis-Decision": decision,
+                        "X-Aegis-Risk-Score": str(detection.risk_score),
+                        "X-Aegis-Class": detection.predicted_class,
+                    },
+                    full_path,
+                ),
             )
 
-        # 6. Chuyển tiếp HTTP Request sang EHR Core
+        # 6. Chuyển tiếp HTTP Request sang EHR Core (cắt bỏ header hop-by-hop & mọi header nội bộ giả mạo từ client)
         forward_headers = {
-            k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP_HEADERS
+            k: v
+            for k, v in request.headers.items()
+            if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() not in STRIPPED_INCOMING_HEADERS
         }
         forward_headers["X-Forwarded-For"] = client_ip
         forward_headers["X-Aegis-Gateway"] = "1"
@@ -538,6 +654,8 @@ def create_gateway_app(
             await _persist_and_broadcast(
                 session_local=session_local,
                 ws_manager=ws_manager,
+                security_logger=security_logger,
+                audit_lock=audit_lock,
                 client_ip=client_ip,
                 method=request.method,
                 path=full_path,
@@ -558,6 +676,7 @@ def create_gateway_app(
             return JSONResponse(
                 status_code=502,
                 content={"detail": f"AI Gateway không thể kết nối tới EHR Core tại {cfg.ehr_core_url}."},
+                headers=_apply_security_headers({}, full_path),
             )
 
         window_sample.status_code = upstream.status_code
@@ -585,6 +704,8 @@ def create_gateway_app(
             ws_manager=ws_manager,
             alert_notifier=alert_notifier,
             bg_tasks=bg_tasks,
+            security_logger=security_logger,
+            audit_lock=audit_lock,
             client_ip=client_ip,
             method=request.method,
             path=full_path,
@@ -612,6 +733,7 @@ def create_gateway_app(
         resp_headers["X-Aegis-Decision"] = decision
         resp_headers["X-Aegis-Risk-Score"] = str(detection.risk_score)
         resp_headers["X-Aegis-Class"] = detection.predicted_class
+        _apply_security_headers(resp_headers, full_path)
 
         return Response(
             content=upstream.content,
@@ -646,31 +768,60 @@ async def _persist_and_broadcast(
     ml_details: dict[str, Any] | None = None,
     alert_notifier: AlertWebhookNotifier | None = None,
     bg_tasks: set[asyncio.Task[Any]] | None = None,
+    security_logger: SecurityFileLogger | None = None,
+    audit_lock: asyncio.Lock | None = None,
 ) -> dict[str, Any]:
-    with session_local() as db:
-        ev = SecurityEvent(
-            client_ip=client_ip,
-            method=method,
-            path=path,
-            status_code=status_code,
-            user_id=user_id,
-            user_email=user_email,
-            user_role=user_role,
-            jti=jti,
-            risk_score=risk_score,
-            predicted_class=predicted_class,
-            decision=decision,
-            security_mode=security_mode,
-            model_engine=model_engine,
-            latency_ms=latency_ms,
-            reasons_json=json.dumps(reasons, ensure_ascii=False),
-            features_json=json.dumps(features, ensure_ascii=False),
-            ml_details_json=json.dumps(ml_details or {}, ensure_ascii=False),
-        )
-        db.add(ev)
-        db.commit()
-        db.refresh(ev)
-        payload = soc.serialize_event(ev)
+    def _insert_chained_event() -> dict[str, Any]:
+        with session_local() as db:
+            last_ev = db.scalar(select(SecurityEvent).order_by(desc(SecurityEvent.id)).limit(1))
+            prev_hash = last_ev.event_hash if (last_ev is not None and last_ev.event_hash) else GENESIS_HASH
+            ts = utc_now()
+            event_hash = compute_event_hash(
+                prev_hash=prev_hash,
+                timestamp=ts,
+                client_ip=client_ip,
+                method=method,
+                path=path,
+                user_email=user_email,
+                predicted_class=predicted_class,
+                risk_score=risk_score,
+                decision=decision,
+            )
+            ev = SecurityEvent(
+                timestamp=ts,
+                client_ip=client_ip,
+                method=method,
+                path=path,
+                status_code=status_code,
+                user_id=user_id,
+                user_email=user_email,
+                user_role=user_role,
+                jti=jti,
+                risk_score=risk_score,
+                predicted_class=predicted_class,
+                decision=decision,
+                security_mode=security_mode,
+                model_engine=model_engine,
+                latency_ms=latency_ms,
+                reasons_json=json.dumps(reasons, ensure_ascii=False),
+                features_json=json.dumps(features, ensure_ascii=False),
+                ml_details_json=json.dumps(ml_details or {}, ensure_ascii=False),
+                prev_hash=prev_hash,
+                event_hash=event_hash,
+            )
+            db.add(ev)
+            db.commit()
+            db.refresh(ev)
+            return soc.serialize_event(ev)
+
+    if audit_lock is not None:
+        async with audit_lock:
+            payload = _insert_chained_event()
+    else:
+        payload = _insert_chained_event()
+
+    if security_logger is not None:
+        security_logger.log_event(payload)
 
     await ws_manager.broadcast({"type": "security_event", "event": payload})
     if alert_notifier is not None and alert_notifier.enabled:

@@ -13,9 +13,10 @@ import jwt
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import asc, delete, desc, func, or_, select
 from sqlalchemy.orm import Session
 
+from ..audit_chain import verify_audit_chain
 from ..incident_report import build_incident_report
 from ..models import BlockedIP, GatewayPolicy, RevokedToken, SecurityEvent
 
@@ -129,6 +130,7 @@ def serialize_event(ev: SecurityEvent) -> dict[str, Any]:
         "ml_details": json.loads(ev.ml_details_json or "{}"),
         "analyst_label": ev.analyst_label,
         "analyst_note": ev.analyst_note,
+        "event_hash": ev.event_hash,
     }
 
 
@@ -207,6 +209,9 @@ async def gateway_health(request: Request, db: Session = Depends(get_soc_db)):
         "security_mode": policy.mode,
         "soc_auth_required": cfg.soc_auth_required,
         "alert_webhook_enabled": request.app.state.alert_notifier.enabled,
+        "audit_chain_enabled": True,
+        "security_log_enabled": request.app.state.security_logger.enabled,
+        "max_request_body_bytes": cfg.max_request_body_bytes,
         "model_engine": request.app.state.detector.model_engine,
         "ws_clients": ws_manager.active_connections,
     }
@@ -478,7 +483,7 @@ def unrevoke_token(jti: str, db: Session = Depends(get_soc_db)):
     return {"jti": jti, "restored": True}
 
 
-@router.get("/lab-config")
+@router.get("/lab-config", deprecated=True)
 async def proxy_get_lab_config(request: Request):
     cfg = await request.app.state.context_client.get_lab_config()
     if cfg is None:
@@ -486,7 +491,7 @@ async def proxy_get_lab_config(request: Request):
     return cfg
 
 
-@router.patch("/lab-config", dependencies=[Depends(require_soc_admin_if_enabled)])
+@router.patch("/lab-config", deprecated=True, dependencies=[Depends(require_soc_admin_if_enabled)])
 async def proxy_patch_lab_config(payload: LabConfigPatch, request: Request):
     data = payload.model_dump(exclude_none=True)
     updated = await request.app.state.context_client.patch_lab_config(data)
@@ -660,3 +665,22 @@ def generate_incident_report(payload: IncidentReportRequest, db: Session = Depen
         user_email=payload.user_email,
         use_llm=payload.use_llm,
     )
+
+
+@router.get("/audit/verify")
+def verify_audit_log_integrity(db: Session = Depends(get_soc_db)):
+    """Kiểm tra toàn vẹn chuỗi băm SHA-256 trên toàn bộ nhật ký security_events (phát hiện sửa/xóa log)."""
+    events = db.scalars(select(SecurityEvent).order_by(asc(SecurityEvent.id))).all()
+    return verify_audit_chain(events)
+
+
+@router.get("/sessions/active")
+def list_active_sessions(request: Request):
+    """Giám sát trực tiếp các actor (user/IP) đang hoạt động trong cửa sổ trượt 60s gần nhất."""
+    tracker = request.app.state.window_tracker
+    actors = tracker.snapshot_active_actors()
+    return {
+        "window_seconds": tracker.window_seconds,
+        "active_actor_count": len(actors),
+        "actors": actors,
+    }
