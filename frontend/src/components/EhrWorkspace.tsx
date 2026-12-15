@@ -15,6 +15,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import {
+  ApiRequestError,
   createPrescriptionApi,
   exportAdminRecordsApi,
   fetchLabResultApi,
@@ -31,18 +32,17 @@ import type {
   PrescriptionItem,
   UserSummary,
 } from "../types";
-import { NeumorphicAuthCard } from "./auth/NeumorphicAuthCard";
 import { useToast } from "./ui/ToastProvider";
 
 export type EhrSubView = "records" | "patients";
 
 interface Props {
   gatewayUrl: string;
-  token: string | null;
-  user: UserSummary | null;
+  token: string;
+  user: UserSummary;
   subView: EhrSubView;
   onSubViewChange: (next: EhrSubView) => void;
-  onAuthSuccess: (token: string, user: UserSummary) => void;
+  onSessionRevoked?: (reason: string) => void;
 }
 
 export function EhrWorkspace({
@@ -51,7 +51,7 @@ export function EhrWorkspace({
   user,
   subView,
   onSubViewChange,
-  onAuthSuccess,
+  onSessionRevoked,
 }: Props) {
   const { pushToast } = useToast();
 
@@ -129,11 +129,18 @@ export function EhrWorkspace({
         setRxPatientId((prev) => (ptList.some((p) => p.id === prev) ? prev : ptList[0].id));
       }
     } catch (err: unknown) {
+      if (
+        err instanceof ApiRequestError &&
+        (err.status === 401 || err.decision === "REVOKED_TOKEN" || err.decision === "BLOCK_AND_REVOKE")
+      ) {
+        onSessionRevoked?.(err.message);
+        return;
+      }
       setDataError(err instanceof Error ? err.message : "Không tải được dữ liệu hồ sơ y tế.");
     } finally {
       setLoadingData(false);
     }
-  }, [gatewayUrl, token]);
+  }, [gatewayUrl, token, onSessionRevoked]);
 
   useEffect(() => {
     if (!token) {
@@ -318,11 +325,6 @@ export function EhrWorkspace({
     a.download = "aegishealth_ehr_export.json";
     a.click();
     URL.revokeObjectURL(url);
-  }
-
-  // MÀN HÌNH ĐĂNG NHẬP & ĐĂNG KÝ TRƯỢT NGANG NEUMORPHIC
-  if (!token || !user) {
-    return <NeumorphicAuthCard gatewayUrl={gatewayUrl} onAuthSuccess={onAuthSuccess} />;
   }
 
   const canEditRecord = user.role === "DOCTOR" || user.role === "NURSE" || user.role === "ADMIN";

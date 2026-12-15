@@ -17,6 +17,8 @@ import { useToast } from "../ui/ToastProvider";
 
 interface Props {
   gatewayUrl: string;
+  initialMode?: "signin" | "signup";
+  onModeChange?: (mode: "signin" | "signup") => void;
   onAuthSuccess: (token: string, user: UserSummary) => void;
 }
 
@@ -28,11 +30,16 @@ const REFERENCE_ACCOUNTS = [
   { email: "admin@aegishealth.vn", label: "Quản trị Hệ thống", role: "ADMIN", dept: "Quản trị & SOC" },
 ];
 
-export function NeumorphicAuthCard({ gatewayUrl, onAuthSuccess }: Props) {
+export function NeumorphicAuthCard({
+  gatewayUrl,
+  initialMode = "signin",
+  onModeChange,
+  onAuthSuccess,
+}: Props) {
   const { pushToast } = useToast();
 
   // "signin" = Đăng nhập bên trái, tấm trượt bên phải | "signup" = Tấm trượt bên trái, Đăng ký Bệnh nhân bên phải
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [mode, setMode] = useState<"signin" | "signup">(initialMode);
   const [stretching, setStretching] = useState(false);
   const stretchTimerRef = useRef<number | null>(null);
 
@@ -66,10 +73,15 @@ export function NeumorphicAuthCard({ gatewayUrl, onAuthSuccess }: Props) {
     };
   }, []);
 
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+
   function switchMode(next: "signin" | "signup") {
     if (next === mode) return;
     setStretching(true);
     setMode(next);
+    onModeChange?.(next);
     if (stretchTimerRef.current !== null) window.clearTimeout(stretchTimerRef.current);
     stretchTimerRef.current = window.setTimeout(() => setStretching(false), 1080);
   }
@@ -127,7 +139,7 @@ export function NeumorphicAuthCard({ gatewayUrl, onAuthSuccess }: Props) {
   const isSignUp = mode === "signup";
 
   return (
-    <div className="w-full max-w-[960px] mx-auto py-4 sm:py-8">
+    <div className="w-full max-w-[960px] mx-auto">
       {/* Thanh chuyển đổi gọn riêng cho màn hình nhỏ < 768px */}
       <div className="md:hidden mb-4 flex justify-center">
         <div className="inline-flex rounded-full p-1 neu-shell">
@@ -167,26 +179,26 @@ export function NeumorphicAuthCard({ gatewayUrl, onAuthSuccess }: Props) {
               <div className="flex justify-center">
                 <BrandWordmark size="md" inverted={false} />
               </div>
-              <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
-                Đăng nhập Cổng Y tế
-              </h2>
+              <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
+                Đăng nhập AegisHealth
+              </h1>
 
               {/* 3 huy hiệu vai trò nhận diện (thay cho nút social mạng xã hội ở video mẫu) */}
               <div className="flex items-center justify-center gap-3 pt-1">
                 <span
-                  title="Bác sĩ & Điều dưỡng"
+                  title="Bác sĩ & Điều dưỡng (EHR)"
                   className="neu-icon-pill h-9 w-9 rounded-full inline-flex items-center justify-center"
                 >
                   <Stethoscope size={17} weight="duotone" aria-hidden="true" />
                 </span>
                 <span
-                  title="Bệnh nhân"
+                  title="Bệnh nhân (Hồ sơ cá nhân)"
                   className="neu-icon-pill h-9 w-9 rounded-full inline-flex items-center justify-center"
                 >
                   <UserCircle size={17} weight="duotone" aria-hidden="true" />
                 </span>
                 <span
-                  title="Bảo vệ AI Security Gateway"
+                  title="Quản trị & Trung tâm SOC AI"
                   className="neu-icon-pill h-9 w-9 rounded-full inline-flex items-center justify-center"
                 >
                   <ShieldCheck size={17} weight="duotone" aria-hidden="true" />

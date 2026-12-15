@@ -25,6 +25,7 @@ import type {
 
 const STORAGE_KEY_GW = "aegishealth_gateway_url";
 const STORAGE_KEY_SOC_ADMIN = "aegishealth_soc_admin_key";
+const STORAGE_KEY_AUTH_SESSION = "aegishealth_auth_session";
 
 export class ApiRequestError extends Error {
   status: number;
@@ -103,6 +104,29 @@ export function saveSocAdminKey(key: string): string {
   return trimmed;
 }
 
+export function loadAuthSession(): { token: string; user: UserSummary } | null {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY_AUTH_SESSION);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: unknown; user?: unknown };
+    if (typeof parsed.token !== "string" || !parsed.token || !parsed.user || typeof parsed.user !== "object") {
+      return null;
+    }
+    return { token: parsed.token, user: parsed.user as UserSummary };
+  } catch {
+    sessionStorage.removeItem(STORAGE_KEY_AUTH_SESSION);
+    return null;
+  }
+}
+
+export function saveAuthSession(token: string, user: UserSummary): void {
+  sessionStorage.setItem(STORAGE_KEY_AUTH_SESSION, JSON.stringify({ token, user }));
+}
+
+export function clearAuthSession(): void {
+  sessionStorage.removeItem(STORAGE_KEY_AUTH_SESSION);
+}
+
 export function toWebSocketUrl(gatewayUrl: string): string {
   const base = gatewayUrl.replace(/\/+$/, "");
   if (base.startsWith("https://")) {
@@ -177,6 +201,13 @@ export async function registerPatientApi(
     body: JSON.stringify(payload),
   });
   return unwrapJson<{ access_token: string; user: UserSummary }>(res, "Đăng ký tài khoản thất bại");
+}
+
+export async function fetchMeApi(gatewayUrl: string, token: string): Promise<UserSummary> {
+  const res = await fetch(`${gatewayUrl}/api/v1/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<UserSummary>(res, "Phiên đăng nhập không còn hợp lệ");
 }
 
 export async function fetchPatientsApi(gatewayUrl: string, token: string): Promise<PatientItem[]> {
