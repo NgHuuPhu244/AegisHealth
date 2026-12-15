@@ -7,8 +7,10 @@ from pathlib import Path
 
 import httpx
 import jwt
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from starlette.websockets import WebSocketDisconnect
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EHR_ROOT = REPO_ROOT / "services" / "ehr-core"
@@ -40,6 +42,8 @@ def _make_client(
     clock_hour: int = 10,
     max_request_body_bytes: int = 1_048_576,
     security_log_path: str = "",
+    require_gateway_proxy: bool = False,
+    register_max_per_window: int = 5,
 ) -> TestClient:
     ehr_settings = EhrSettings(
         ehr_host="127.0.0.1",
@@ -50,6 +54,7 @@ def _make_client(
         jwt_expire_minutes=60,
         internal_service_key=SHARED_INTERNAL_KEY,
         cors_allow_origins=["*"],
+        require_gateway_proxy=require_gateway_proxy,
     )
     ehr_app = create_ehr_app(ehr_settings)
     EhrBase.metadata.create_all(bind=ehr_app.state.engine)
@@ -75,6 +80,8 @@ def _make_client(
         soc_admin_api_key=soc_admin_api_key,
         login_max_failures_60s=login_max_failures_60s,
         login_lockout_seconds=60,
+        register_max_per_window=register_max_per_window,
+        register_window_seconds=600,
         alert_webhook_url=alert_webhook_url,
         alert_webhook_min_risk=90.0,
         max_request_body_bytes=max_request_body_bytes,
@@ -404,4 +411,129 @@ def test_active_sessions_snapshot_reflects_live_window():
         assert by_email["bn.an@aegishealth.vn"]["owner_mismatch_ratio_60s"] == 1.0
         assert "bs.minh@aegishealth.vn" in by_email
         assert by_email["bs.minh@aegishealth.vn"]["req_count_60s"] == 1
+
+
+def test_soc_read_endpoints_and_websocket_require_admin_when_enabled():
+    """Khi bật SOC_AUTH_REQUIRED=true, cả endpoint ĐỌC SOC lẫn WebSocket /ws/telemetry đều chặn PATIENT/ẩn danh."""
+    with _make_client(mode="MONITOR", soc_auth_required=True, soc_admin_api_key="soc-admin-secret-2026") as client:
+        pt_token = _login(client, "bn.an@aegishealth.vn")
+        admin_token = _login(client, "admin@aegishealth.vn")
+
+        # Ẩn danh & PATIENT bị từ chối trên toàn bộ endpoint đọc nhạy cảm
+        for path in (
+            "/gateway/events",
+            "/gateway/events/export.csv",
+            "/gateway/stats",
+            "/gateway/sessions/active",
+            "/gateway/audit/verify",
+            "/gateway/policy",
+        ):
+            assert client.get(path).status_code == 401
+            assert client.get(path, headers={"Authorization": f"Bearer {pt_token}"}).status_code == 403
+            assert client.get(path, headers={"Authorization": f"Bearer {admin_token}"}).status_code == 200
+
+        # WebSocket không token hoặc token PATIENT bị đóng mã 1008 Policy Violation
+        with pytest.raises(WebSocketDisconnect) as exc_anon:
+            with client.websocket_connect("/ws/telemetry"):
+                pass
+        assert exc_anon.value.code == 1008
+
+        with pytest.raises(WebSocketDisconnect) as exc_pt:
+            with client.websocket_connect(f"/ws/telemetry?token={pt_token}"):
+                pass
+        assert exc_pt.value.code == 1008
+
+        # WebSocket với ADMIN JWT kết nối thành công
+        with client.websocket_connect(f"/ws/telemetry?token={admin_token}") as ws:
+            ws.send_text("ping")
+
+
+def test_logout_and_change_password_revoke_old_jwt_immediately():
+    """POST /api/v1/auth/logout và /change-password thu hồi ngay JWT cũ trên AI Gateway."""
+    with _make_client(mode="ENFORCE", clock_hour=10) as client:
+        # 1. Logout thu hồi ngay jti -> dùng lại ăn 401 REVOKED_TOKEN
+        doc_token = _login(client, "bs.minh@aegishealth.vn")
+        lo = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {doc_token}"})
+        assert lo.status_code == 200
+        assert lo.json()["logged_out"] is True
+
+        replay = client.get("/api/v1/records/1", headers={"Authorization": f"Bearer {doc_token}"})
+        assert replay.status_code == 401
+        assert replay.headers["X-Aegis-Decision"] == "REVOKED_TOKEN"
+
+        # 2. Change-password thu hồi jti cũ và cấp JWT mới hoạt động bình thường
+        pt_token = _login(client, "bn.an@aegishealth.vn")
+        cp = client.post(
+            "/api/v1/auth/change-password",
+            headers={"Authorization": f"Bearer {pt_token}"},
+            json={"current_password": "Aegis@123", "new_password": "PatientNewPass@2026"},
+        )
+        assert cp.status_code == 200, cp.text
+        new_token = cp.json()["access_token"]
+
+        old_use = client.get("/api/v1/records", headers={"Authorization": f"Bearer {pt_token}"})
+        assert old_use.status_code == 401
+        assert old_use.headers["X-Aegis-Decision"] == "REVOKED_TOKEN"
+
+        new_use = client.get("/api/v1/records", headers={"Authorization": f"Bearer {new_token}"})
+        assert new_use.status_code == 200
+
+
+def test_register_clean_allowed_bopla_blocked_and_spam_rate_limited():
+    """Đăng ký bệnh nhân sạch phải ALLOW ở ENFORCE mode; chèn role=ADMIN bị chặn BOPLA; spam vượt ngưỡng ăn 429."""
+    with _make_client(mode="ENFORCE", clock_hour=10, register_max_per_window=2) as client:
+        # 1. Chèn role=ADMIN -> chặn ngay 403 BOPLA_MASS_ASSIGNMENT
+        evil = client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Evil User",
+                "email": "evil.reg@gmail.com",
+                "password": "Password@123",
+                "role": "ADMIN",
+            },
+        )
+        assert evil.status_code == 403
+        assert evil.headers["X-Aegis-Class"] == "BOPLA_MASS_ASSIGNMENT"
+
+        # 2. Hai lượt đăng ký sạch -> 201 ALLOW (không False Positive trong ENFORCE mode)
+        for i in range(2):
+            ok = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": f"Bệnh Nhân Mới {i}",
+                    "email": f"clean.pt.{i}@gmail.com",
+                    "password": "Password@123",
+                },
+            )
+            assert ok.status_code == 201, ok.text
+            assert ok.headers["X-Aegis-Decision"] == "ALLOW"
+
+        # 3. Lượt thứ 3 trong cửa sổ -> 429 REGISTER_ABUSE
+        spam = client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Spam Account",
+                "email": "clean.pt.spam@gmail.com",
+                "password": "Password@123",
+            },
+        )
+        assert spam.status_code == 429
+        assert spam.headers["X-Aegis-Class"] == "REGISTER_ABUSE"
+
+
+def test_gateway_proxy_secret_boundary_and_query_patient_bola():
+    """EHR bật REQUIRE_GATEWAY_PROXY vẫn chạy trơn tru qua Gateway, và Gateway bắt BOLA trên ?patient_id=."""
+    with _make_client(mode="ENFORCE", clock_hour=10, require_gateway_proxy=True) as client:
+        pt_token = _login(client, "bn.an@aegishealth.vn")
+        headers = {"Authorization": f"Bearer {pt_token}"}
+
+        # Lưu lượng hợp lệ đi qua Gateway (tự chèn X-Aegis-Proxy-Secret) -> 200 OK
+        own = client.get("/api/v1/prescriptions", headers=headers)
+        assert own.status_code == 200
+
+        # Bệnh nhân #1 gọi GET /api/v1/prescriptions?patient_id=2 -> Gateway bắt BOLA_IDOR!
+        bola = client.get("/api/v1/prescriptions?patient_id=2", headers=headers)
+        assert bola.status_code == 403
+        assert bola.headers["X-Aegis-Class"] == "BOLA_IDOR"
+
 

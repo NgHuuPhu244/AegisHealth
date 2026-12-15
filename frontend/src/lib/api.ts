@@ -127,12 +127,19 @@ export function clearAuthSession(): void {
   sessionStorage.removeItem(STORAGE_KEY_AUTH_SESSION);
 }
 
-export function toWebSocketUrl(gatewayUrl: string): string {
+export function toWebSocketUrl(gatewayUrl: string, auth?: SocAuthHeaders): string {
   const base = gatewayUrl.replace(/\/+$/, "");
-  if (base.startsWith("https://")) {
-    return base.replace(/^https:\/\//, "wss://") + "/ws/telemetry";
+  const wsBase = base.startsWith("https://")
+    ? base.replace(/^https:\/\//, "wss://") + "/ws/telemetry"
+    : base.replace(/^http:\/\//, "ws://") + "/ws/telemetry";
+  const params = new URLSearchParams();
+  if (auth?.adminKey?.trim()) {
+    params.set("admin_key", auth.adminKey.trim());
+  } else if (auth?.bearerToken) {
+    params.set("token", auth.bearerToken);
   }
-  return base.replace(/^http:\/\//, "ws://") + "/ws/telemetry";
+  const qs = params.toString();
+  return qs ? `${wsBase}?${qs}` : wsBase;
 }
 
 function buildSocHeaders(auth?: SocAuthHeaders, jsonBody = false): Record<string, string> {
@@ -210,6 +217,30 @@ export async function fetchMeApi(gatewayUrl: string, token: string): Promise<Use
   return unwrapJson<UserSummary>(res, "Phiên đăng nhập không còn hợp lệ");
 }
 
+export async function logoutApi(gatewayUrl: string, token: string): Promise<void> {
+  const res = await fetch(`${gatewayUrl}/api/v1/auth/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return;
+}
+
+export async function changePasswordApi(
+  gatewayUrl: string,
+  token: string,
+  payload: { current_password: string; new_password: string }
+): Promise<{ access_token: string; user: UserSummary }> {
+  const res = await fetch(`${gatewayUrl}/api/v1/auth/change-password`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<{ access_token: string; user: UserSummary }>(res, "Đổi mật khẩu thất bại");
+}
+
 export async function fetchPatientsApi(gatewayUrl: string, token: string): Promise<PatientItem[]> {
   const res = await fetch(`${gatewayUrl}/api/v1/patients`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -222,6 +253,28 @@ export async function fetchRecordsApi(gatewayUrl: string, token: string): Promis
     headers: { Authorization: `Bearer ${token}` },
   });
   return unwrapJson<MedicalRecord[]>(res, "Không tải được danh sách bệnh án");
+}
+
+export async function createRecordApi(
+  gatewayUrl: string,
+  token: string,
+  payload: {
+    patient_id: number;
+    icd10_code: string;
+    diagnosis: string;
+    clinical_notes: string;
+    vitals_summary: string;
+  }
+): Promise<MedicalRecord> {
+  const res = await fetch(`${gatewayUrl}/api/v1/records`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<MedicalRecord>(res, "Không tạo được hồ sơ bệnh án mới");
 }
 
 export async function patchRecordApi(
@@ -241,6 +294,18 @@ export async function patchRecordApi(
   return unwrapJson<MedicalRecord>(res, "Không cập nhật được hồ sơ bệnh án");
 }
 
+export async function fetchLabResultsApi(
+  gatewayUrl: string,
+  token: string,
+  patientId?: number
+): Promise<LabResultItem[]> {
+  const qs = patientId ? `?patient_id=${patientId}` : "";
+  const res = await fetch(`${gatewayUrl}/api/v1/lab-results${qs}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<LabResultItem[]>(res, "Không tải được danh sách kết quả xét nghiệm");
+}
+
 export async function fetchLabResultApi(
   gatewayUrl: string,
   token: string,
@@ -250,6 +315,18 @@ export async function fetchLabResultApi(
     headers: { Authorization: `Bearer ${token}` },
   });
   return unwrapJson<LabResultItem>(res, "Không tải được kết quả xét nghiệm");
+}
+
+export async function fetchPrescriptionsApi(
+  gatewayUrl: string,
+  token: string,
+  patientId?: number
+): Promise<PrescriptionItem[]> {
+  const qs = patientId ? `?patient_id=${patientId}` : "";
+  const res = await fetch(`${gatewayUrl}/api/v1/prescriptions${qs}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<PrescriptionItem[]>(res, "Không tải được danh sách đơn thuốc");
 }
 
 export async function createPrescriptionApi(
@@ -287,8 +364,13 @@ export async function fetchGatewayHealth(gatewayUrl: string): Promise<GatewayHea
   return unwrapJson<GatewayHealth>(res, "Không kết nối được Gateway");
 }
 
-export async function fetchGatewayPolicy(gatewayUrl: string): Promise<GatewayPolicy> {
-  const res = await fetch(`${gatewayUrl}/gateway/policy`);
+export async function fetchGatewayPolicy(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<GatewayPolicy> {
+  const res = await fetch(`${gatewayUrl}/gateway/policy`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<GatewayPolicy>(res, "Không tải được chính sách phòng thủ");
 }
 
@@ -307,7 +389,8 @@ export async function updateGatewayPolicy(
 
 export async function fetchGatewayEvents(
   gatewayUrl: string,
-  filters: EventFilterParams = {}
+  filters: EventFilterParams = {},
+  auth?: SocAuthHeaders
 ): Promise<SecurityEvent[]> {
   const params = new URLSearchParams();
   params.set("limit", String(filters.limit ?? 100));
@@ -319,12 +402,32 @@ export async function fetchGatewayEvents(
     params.set("min_risk", String(filters.min_risk));
   }
   if (filters.search?.trim()) params.set("search", filters.search.trim());
-  const res = await fetch(`${gatewayUrl}/gateway/events?${params.toString()}`);
+  const res = await fetch(`${gatewayUrl}/gateway/events?${params.toString()}`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<SecurityEvent[]>(res, "Không tải được danh sách sự kiện");
 }
 
-export function getEventsCsvExportUrl(gatewayUrl: string, limit = 1000): string {
-  return `${gatewayUrl.replace(/\/+$/, "")}/gateway/events/export.csv?limit=${limit}`;
+export async function downloadEventsCsvApi(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders,
+  limit = 1000
+): Promise<void> {
+  const res = await fetch(`${gatewayUrl.replace(/\/+$/, "")}/gateway/events/export.csv?limit=${limit}`, {
+    headers: buildSocHeaders(auth),
+  });
+  if (!res.ok) {
+    throw new ApiRequestError("Không xuất được file CSV sự kiện (cần quyền Quản trị SOC).", {
+      status: res.status,
+    });
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "aegishealth_security_events.csv";
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export async function clearGatewayEvents(gatewayUrl: string, auth?: SocAuthHeaders): Promise<void> {
@@ -335,28 +438,51 @@ export async function clearGatewayEvents(gatewayUrl: string, auth?: SocAuthHeade
   await unwrapJson(res, "Không thể dọn nhật ký sự kiện");
 }
 
-export async function fetchGatewayStats(gatewayUrl: string): Promise<SocStats> {
-  const res = await fetch(`${gatewayUrl}/gateway/stats`);
+export async function fetchGatewayStats(gatewayUrl: string, auth?: SocAuthHeaders): Promise<SocStats> {
+  const res = await fetch(`${gatewayUrl}/gateway/stats`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<SocStats>(res, "Không tải được thống kê SOC");
 }
 
-export async function fetchGatewayAnalytics(gatewayUrl: string, limit = 500): Promise<SocAnalytics> {
-  const res = await fetch(`${gatewayUrl}/gateway/analytics?limit=${limit}`);
+export async function fetchGatewayAnalytics(
+  gatewayUrl: string,
+  limit = 500,
+  auth?: SocAuthHeaders
+): Promise<SocAnalytics> {
+  const res = await fetch(`${gatewayUrl}/gateway/analytics?limit=${limit}`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<SocAnalytics>(res, "Không tải được phân tích SOC");
 }
 
-export async function fetchActiveSessions(gatewayUrl: string): Promise<ActiveSessionsResponse> {
-  const res = await fetch(`${gatewayUrl}/gateway/sessions/active`);
+export async function fetchActiveSessions(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<ActiveSessionsResponse> {
+  const res = await fetch(`${gatewayUrl}/gateway/sessions/active`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<ActiveSessionsResponse>(res, "Không tải được danh sách phiên đang hoạt động");
 }
 
-export async function verifyAuditChainApi(gatewayUrl: string): Promise<AuditVerifyResult> {
-  const res = await fetch(`${gatewayUrl}/gateway/audit/verify`);
+export async function verifyAuditChainApi(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<AuditVerifyResult> {
+  const res = await fetch(`${gatewayUrl}/gateway/audit/verify`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<AuditVerifyResult>(res, "Không kiểm tra được toàn vẹn chuỗi băm");
 }
 
-export async function fetchRevokedTokens(gatewayUrl: string): Promise<RevokedTokenItem[]> {
-  const res = await fetch(`${gatewayUrl}/gateway/revoked-tokens`);
+export async function fetchRevokedTokens(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<RevokedTokenItem[]> {
+  const res = await fetch(`${gatewayUrl}/gateway/revoked-tokens`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<RevokedTokenItem[]>(res, "Không tải được danh sách JWT thu hồi");
 }
 
@@ -385,8 +511,13 @@ export async function restoreTokenApi(
   await unwrapJson(res, "Không thể khôi phục phiên JWT");
 }
 
-export async function fetchBlockedIps(gatewayUrl: string): Promise<BlockedIpItem[]> {
-  const res = await fetch(`${gatewayUrl}/gateway/blocked-ips`);
+export async function fetchBlockedIps(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<BlockedIpItem[]> {
+  const res = await fetch(`${gatewayUrl}/gateway/blocked-ips`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<BlockedIpItem[]>(res, "Không tải được danh sách IP cô lập");
 }
 
@@ -429,28 +560,56 @@ export async function submitEventFeedbackApi(
   return unwrapJson<SecurityEvent>(res, "Không lưu được nhãn xác thực SOC");
 }
 
-export async function fetchFeedbackSummary(gatewayUrl: string): Promise<FeedbackSummary> {
-  const res = await fetch(`${gatewayUrl}/gateway/feedback/summary`);
+export async function fetchFeedbackSummary(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<FeedbackSummary> {
+  const res = await fetch(`${gatewayUrl}/gateway/feedback/summary`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<FeedbackSummary>(res, "Không tải được thống kê Feedback");
 }
 
-export async function fetchMlMetrics(gatewayUrl: string): Promise<MlMetricsResponse> {
-  const res = await fetch(`${gatewayUrl}/gateway/ml-metrics`);
+export async function fetchMlMetrics(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<MlMetricsResponse> {
+  const res = await fetch(`${gatewayUrl}/gateway/ml-metrics`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<MlMetricsResponse>(res, "Không tải được chỉ số ML");
 }
 
-export async function fetchAblationStudy(gatewayUrl: string): Promise<AblationStudyResponse> {
-  const res = await fetch(`${gatewayUrl}/gateway/ablation`);
+export async function fetchAblationStudy(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<AblationStudyResponse> {
+  const res = await fetch(`${gatewayUrl}/gateway/ablation`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<AblationStudyResponse>(res, "Không tải được kết quả Ablation Study");
 }
 
-export async function fetchBenchmark(gatewayUrl: string): Promise<BenchmarkResponse> {
-  const res = await fetch(`${gatewayUrl}/gateway/benchmark`);
+export async function fetchBenchmark(
+  gatewayUrl: string,
+  auth?: SocAuthHeaders
+): Promise<BenchmarkResponse> {
+  const res = await fetch(`${gatewayUrl}/gateway/benchmark`, {
+    headers: buildSocHeaders(auth),
+  });
   return unwrapJson<BenchmarkResponse>(res, "Không tải được kết quả Benchmark");
 }
 
-export function getMlChartUrl(gatewayUrl: string, chartName: string): string {
-  return `${gatewayUrl.replace(/\/+$/, "")}/gateway/ml-charts/${encodeURIComponent(chartName)}`;
+export function getMlChartUrl(gatewayUrl: string, chartName: string, auth?: SocAuthHeaders): string {
+  const base = `${gatewayUrl.replace(/\/+$/, "")}/gateway/ml-charts/${encodeURIComponent(chartName)}`;
+  const params = new URLSearchParams();
+  if (auth?.adminKey?.trim()) {
+    params.set("admin_key", auth.adminKey.trim());
+  } else if (auth?.bearerToken) {
+    params.set("token", auth.bearerToken);
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 export async function reloadMlModelApi(
@@ -466,11 +625,12 @@ export async function reloadMlModelApi(
 
 export async function generateIncidentReportApi(
   gatewayUrl: string,
-  payload: { client_ip?: string; user_email?: string; limit?: number; use_llm?: boolean }
+  payload: { client_ip?: string; user_email?: string; limit?: number; use_llm?: boolean },
+  auth?: SocAuthHeaders
 ): Promise<IncidentReportResponse> {
   const res = await fetch(`${gatewayUrl}/gateway/incidents/report`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildSocHeaders(auth, true),
     body: JSON.stringify(payload),
   });
   return unwrapJson<IncidentReportResponse>(res, "Không sinh được báo cáo sự cố OWASP");

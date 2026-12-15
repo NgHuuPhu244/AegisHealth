@@ -70,41 +70,92 @@ def get_soc_db(request: Request):
         db.close()
 
 
+def verify_soc_admin_credentials(
+    *,
+    cfg: Any,
+    db: Session,
+    authorization: str | None = None,
+    x_soc_admin_key: str | None = None,
+    query_token: str | None = None,
+    query_admin_key: str | None = None,
+) -> tuple[bool, int, str]:
+    """Xác thực quyền Quản trị SOC (ADMIN JWT hoặc X-SOC-Admin-Key). Dùng chung cho HTTP và WebSocket."""
+    if not cfg.soc_auth_required:
+        return True, 200, ""
+
+    candidate_key = x_soc_admin_key or query_admin_key
+    if candidate_key and cfg.soc_admin_api_key and hmac.compare_digest(candidate_key, cfg.soc_admin_api_key):
+        return True, 200, ""
+
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    elif query_token:
+        token = query_token.strip()
+
+    if not token:
+        return (
+            False,
+            status.HTTP_401_UNAUTHORIZED,
+            "SOC Control API yêu cầu Bearer JWT của ADMIN hoặc header X-SOC-Admin-Key.",
+        )
+
+    try:
+        claims = jwt.decode(token, cfg.jwt_secret, algorithms=[cfg.jwt_algorithm])
+    except jwt.InvalidTokenError:
+        return False, status.HTTP_401_UNAUTHORIZED, "JWT quản trị SOC không hợp lệ."
+
+    jti = claims.get("jti")
+    if jti and db.scalar(select(RevokedToken).where(RevokedToken.jti == jti)) is not None:
+        return False, status.HTTP_401_UNAUTHORIZED, "JWT quản trị đã bị thu hồi."
+
+    if str(claims.get("role", "")).upper() != "ADMIN":
+        return (
+            False,
+            status.HTTP_403_FORBIDDEN,
+            "Chỉ tài khoản vai trò ADMIN mới được phép truy cập Control Plane SOC.",
+        )
+    return True, 200, ""
+
+
 def require_soc_admin_if_enabled(
     request: Request,
     authorization: str | None = Header(default=None),
     x_soc_admin_key: str | None = Header(default=None, alias="X-SOC-Admin-Key"),
     db: Session = Depends(get_soc_db),
 ) -> None:
-    """Bảo vệ Control Plane (/gateway/*) khi bật SOC_AUTH_REQUIRED=true (yêu cầu ADMIN JWT hoặc X-SOC-Admin-Key)."""
+    """Bảo vệ toàn bộ Control Plane (/gateway/*) khi bật SOC_AUTH_REQUIRED=true."""
     cfg = request.app.state.settings
-    if not cfg.soc_auth_required:
-        return
+    ok, code, detail = verify_soc_admin_credentials(
+        cfg=cfg,
+        db=db,
+        authorization=authorization,
+        x_soc_admin_key=x_soc_admin_key,
+    )
+    if not ok:
+        raise HTTPException(status_code=code, detail=detail)
 
-    if x_soc_admin_key and cfg.soc_admin_api_key and hmac.compare_digest(x_soc_admin_key, cfg.soc_admin_api_key):
-        return
 
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="SOC Control API yêu cầu Bearer JWT của ADMIN hoặc header X-SOC-Admin-Key.",
-        )
-
-    token = authorization.split(" ", 1)[1].strip()
-    try:
-        claims = jwt.decode(token, cfg.jwt_secret, algorithms=[cfg.jwt_algorithm])
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT quản trị SOC không hợp lệ.") from exc
-
-    jti = claims.get("jti")
-    if jti and db.scalar(select(RevokedToken).where(RevokedToken.jti == jti)) is not None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="JWT quản trị đã bị thu hồi.")
-
-    if str(claims.get("role", "")).upper() != "ADMIN":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Chỉ tài khoản vai trò ADMIN mới được thay đổi cấu hình phòng thủ SOC.",
-        )
+def require_soc_admin_or_query_if_enabled(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_soc_admin_key: str | None = Header(default=None, alias="X-SOC-Admin-Key"),
+    token: str | None = Query(default=None),
+    admin_key: str | None = Query(default=None),
+    db: Session = Depends(get_soc_db),
+) -> None:
+    """Dùng cho tài nguyên tải trực tiếp qua <img> (như biểu đồ PNG) hỗ trợ kèm ?token= hoặc ?admin_key=."""
+    cfg = request.app.state.settings
+    ok, code, detail = verify_soc_admin_credentials(
+        cfg=cfg,
+        db=db,
+        authorization=authorization,
+        x_soc_admin_key=x_soc_admin_key,
+        query_token=token,
+        query_admin_key=admin_key,
+    )
+    if not ok:
+        raise HTTPException(status_code=code, detail=detail)
 
 
 def serialize_event(ev: SecurityEvent) -> dict[str, Any]:
@@ -203,9 +254,9 @@ async def gateway_health(request: Request, db: Session = Depends(get_soc_db)):
         "service": "ai-security-gateway",
         "database_backend": cfg.db_backend,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "ehr_core_url": cfg.ehr_core_url,
+        "ehr_core_url": None if cfg.soc_auth_required else cfg.ehr_core_url,
         "ehr_reachable": ehr_ok,
-        "ehr_info": ehr_payload,
+        "ehr_info": None if cfg.soc_auth_required else ehr_payload,
         "security_mode": policy.mode,
         "soc_auth_required": cfg.soc_auth_required,
         "alert_webhook_enabled": request.app.state.alert_notifier.enabled,
@@ -217,7 +268,7 @@ async def gateway_health(request: Request, db: Session = Depends(get_soc_db)):
     }
 
 
-@router.get("/policy")
+@router.get("/policy", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_policy(request: Request, db: Session = Depends(get_soc_db)):
     cfg = request.app.state.settings
     p = get_or_create_policy(
@@ -258,7 +309,7 @@ def update_policy(payload: PolicyPatch, request: Request, db: Session = Depends(
     }
 
 
-@router.get("/events")
+@router.get("/events", dependencies=[Depends(require_soc_admin_if_enabled)])
 def list_events(
     limit: int = Query(default=60, ge=1, le=500),
     predicted_class: str | None = Query(default=None),
@@ -293,7 +344,7 @@ def list_events(
     return [serialize_event(ev) for ev in rows]
 
 
-@router.get("/events/export.csv")
+@router.get("/events/export.csv", dependencies=[Depends(require_soc_admin_if_enabled)])
 def export_events_csv(
     limit: int = Query(default=1000, ge=1, le=10000),
     db: Session = Depends(get_soc_db),
@@ -359,10 +410,11 @@ def clear_events(request: Request, db: Session = Depends(get_soc_db)):
     db.commit()
     request.app.state.window_tracker.reset()
     request.app.state.auth_guard.reset()
+    request.app.state.register_guard.reset()
     return {"cleared": True}
 
 
-@router.get("/stats")
+@router.get("/stats", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_stats(db: Session = Depends(get_soc_db)):
     total = db.scalar(select(func.count(SecurityEvent.id))) or 0
     alerts = (
@@ -400,7 +452,7 @@ def get_stats(db: Session = Depends(get_soc_db)):
     }
 
 
-@router.get("/analytics")
+@router.get("/analytics", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_soc_analytics(limit: int = Query(default=500, ge=10, le=5000), db: Session = Depends(get_soc_db)):
     """Tổng hợp phân tích SOC cho dashboard: Top IP tấn công, Top Endpoint bị nhắm, phân bố rủi ro & vai trò."""
     rows = db.scalars(select(SecurityEvent).order_by(desc(SecurityEvent.id)).limit(limit)).all()
@@ -439,7 +491,7 @@ def get_soc_analytics(limit: int = Query(default=500, ge=10, le=5000), db: Sessi
     }
 
 
-@router.get("/revoked-tokens")
+@router.get("/revoked-tokens", dependencies=[Depends(require_soc_admin_if_enabled)])
 def list_revoked_tokens(db: Session = Depends(get_soc_db)):
     rows = db.scalars(select(RevokedToken).order_by(desc(RevokedToken.id))).all()
     return [
@@ -483,7 +535,7 @@ def unrevoke_token(jti: str, db: Session = Depends(get_soc_db)):
     return {"jti": jti, "restored": True}
 
 
-@router.get("/lab-config", deprecated=True)
+@router.get("/lab-config", deprecated=True, dependencies=[Depends(require_soc_admin_if_enabled)])
 async def proxy_get_lab_config(request: Request):
     cfg = await request.app.state.context_client.get_lab_config()
     if cfg is None:
@@ -500,7 +552,7 @@ async def proxy_patch_lab_config(payload: LabConfigPatch, request: Request):
     return updated
 
 
-@router.get("/ml-metrics")
+@router.get("/ml-metrics", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_ml_metrics(request: Request):
     """Trả về báo cáo thực nghiệm mô hình AI/ML (Precision, Recall, F1, ROC-AUC, Zero-Day, Confusion Matrix)."""
     cfg = request.app.state.settings
@@ -523,7 +575,7 @@ def get_ml_metrics(request: Request):
     }
 
 
-@router.get("/ml-charts/{chart_name}")
+@router.get("/ml-charts/{chart_name}", dependencies=[Depends(require_soc_admin_or_query_if_enabled)])
 def get_ml_chart(chart_name: str, request: Request):
     """Phục vụ ảnh biểu đồ PNG đã sinh từ pipeline ML/Benchmark cho giao diện SOC Analytics."""
     if chart_name not in ALLOWED_ML_CHARTS:
@@ -536,7 +588,7 @@ def get_ml_chart(chart_name: str, request: Request):
     return FileResponse(path=str(chart_path), media_type="image/png")
 
 
-@router.get("/benchmark")
+@router.get("/benchmark", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_gateway_benchmark(request: Request):
     """Trả về số liệu đo benchmark hiệu năng P50/P95/P99 & throughput của AI Gateway."""
     cfg = request.app.state.settings
@@ -550,7 +602,7 @@ def get_gateway_benchmark(request: Request):
     return {"available": True, **json.loads(bench_path.read_text(encoding="utf-8"))}
 
 
-@router.get("/ablation")
+@router.get("/ablation", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_ablation_study(request: Request):
     """Trả về kết quả thực nghiệm Ablation Study (Static vs Sliding-Window vs Full 18 Features)."""
     cfg = request.app.state.settings
@@ -595,7 +647,7 @@ def label_event_feedback(event_id: int, payload: AnalystFeedbackPatch, db: Sessi
     return serialize_event(ev)
 
 
-@router.get("/feedback/summary")
+@router.get("/feedback/summary", dependencies=[Depends(require_soc_admin_if_enabled)])
 def get_feedback_summary(db: Session = Depends(get_soc_db)):
     """Thống kê số mẫu đã được chuyên viên SOC xác nhận nhãn để đưa vào vòng huấn luyện lại ML."""
     rows = db.scalars(select(SecurityEvent).where(SecurityEvent.analyst_label.is_not(None))).all()
@@ -610,7 +662,7 @@ def get_feedback_summary(db: Session = Depends(get_soc_db)):
     }
 
 
-@router.get("/blocked-ips")
+@router.get("/blocked-ips", dependencies=[Depends(require_soc_admin_if_enabled)])
 def list_blocked_ips(db: Session = Depends(get_soc_db)):
     rows = db.scalars(select(BlockedIP).order_by(desc(BlockedIP.id))).all()
     return [
@@ -649,7 +701,7 @@ def unblock_client_ip(client_ip: str, db: Session = Depends(get_soc_db)):
     return {"client_ip": client_ip, "unblocked": True}
 
 
-@router.post("/incidents/report")
+@router.post("/incidents/report", dependencies=[Depends(require_soc_admin_if_enabled)])
 def generate_incident_report(payload: IncidentReportRequest, db: Session = Depends(get_soc_db)):
     """Tổng hợp báo cáo sự cố an ninh API chuẩn OWASP từ nhật ký thật trong DB."""
     limit = max(10, min(2000, int(payload.limit)))
@@ -667,14 +719,14 @@ def generate_incident_report(payload: IncidentReportRequest, db: Session = Depen
     )
 
 
-@router.get("/audit/verify")
+@router.get("/audit/verify", dependencies=[Depends(require_soc_admin_if_enabled)])
 def verify_audit_log_integrity(db: Session = Depends(get_soc_db)):
     """Kiểm tra toàn vẹn chuỗi băm SHA-256 trên toàn bộ nhật ký security_events (phát hiện sửa/xóa log)."""
     events = db.scalars(select(SecurityEvent).order_by(asc(SecurityEvent.id))).all()
     return verify_audit_chain(events)
 
 
-@router.get("/sessions/active")
+@router.get("/sessions/active", dependencies=[Depends(require_soc_admin_if_enabled)])
 def list_active_sessions(request: Request):
     """Giám sát trực tiếp các actor (user/IP) đang hoạt động trong cửa sổ trượt 60s gần nhất."""
     tracker = request.app.state.window_tracker

@@ -54,7 +54,10 @@ export interface LabResultItem {
 export interface PrescriptionItem {
   id: number;
   patient_id: number;
+  patient_code?: string | null;
+  patient_name?: string | null;
   doctor_user_id: number;
+  doctor_name?: string | null;
   medication_name: string;
   dosage: string;
   instructions: string;
@@ -80,7 +83,7 @@ export interface GatewayHealth {
   service: string;
   database_backend?: string;
   timestamp: string;
-  ehr_core_url: string;
+  ehr_core_url: string | null;
   ehr_reachable: boolean;
   security_mode: "MONITOR" | "ENFORCE";
   soc_auth_required?: boolean;

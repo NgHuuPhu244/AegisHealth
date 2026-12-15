@@ -10,11 +10,12 @@ import {
   WarningOctagon,
 } from "@phosphor-icons/react";
 import { generateIncidentReportApi } from "../../lib/api";
-import type { AuditVerifyResult, IncidentReportResponse } from "../../types";
+import type { AuditVerifyResult, IncidentReportResponse, SocAuthHeaders } from "../../types";
 import { useToast } from "../ui/ToastProvider";
 
 interface Props {
   gatewayUrl: string;
+  socAuth: SocAuthHeaders;
   auditStatus: AuditVerifyResult | null;
   verifyingAudit: boolean;
   onVerifyAudit: () => void;
@@ -22,6 +23,7 @@ interface Props {
 
 export default function ReportsAuditTab({
   gatewayUrl,
+  socAuth,
   auditStatus,
   verifyingAudit,
   onVerifyAudit,
@@ -37,12 +39,16 @@ export default function ReportsAuditTab({
     e.preventDefault();
     setGenerating(true);
     try {
-      const res = await generateIncidentReportApi(gatewayUrl, {
-        client_ip: filterIp.trim() || undefined,
-        user_email: filterEmail.trim() || undefined,
-        limit: 500,
-        use_llm: false,
-      });
+      const res = await generateIncidentReportApi(
+        gatewayUrl,
+        {
+          client_ip: filterIp.trim() || undefined,
+          user_email: filterEmail.trim() || undefined,
+          limit: 500,
+          use_llm: false,
+        },
+        socAuth
+      );
       setReport(res);
       pushToast({
         tone: "success",

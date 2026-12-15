@@ -6,6 +6,7 @@ import {
   ClipboardText,
   FileText,
   GlobeHemisphereEast,
+  Key,
   List,
   Moon,
   Pulse,
@@ -23,10 +24,12 @@ import { BrandWordmark } from "./components/ui/BrandWordmark";
 import { ToastProvider, useToast } from "./components/ui/ToastProvider";
 import {
   ApiRequestError,
+  changePasswordApi,
   clearAuthSession,
   fetchMeApi,
   getDefaultGatewayUrl,
   loadAuthSession,
+  logoutApi,
   resetGatewayUrl,
   saveAuthSession,
   saveGatewayUrl,
@@ -130,6 +133,14 @@ function AppShell() {
   const [gatewayModalOpen, setGatewayModalOpen] = useState(false);
   const [draftGateway, setDraftGateway] = useState(gatewayUrl);
 
+  // Modal đổi mật khẩu tài khoản hiện tại
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [savingPwd, setSavingPwd] = useState(false);
+
   const isAuthenticated = Boolean(token && user);
   const isAdmin = user?.role === "ADMIN";
   const effectiveView: ActiveView = isAdmin ? activeView : "ehr";
@@ -209,16 +220,17 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
-    if (!gatewayModalOpen && !mobileMenuOpen) return;
+    if (!gatewayModalOpen && !mobileMenuOpen && !pwdModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setGatewayModalOpen(false);
         setMobileMenuOpen(false);
+        if (!savingPwd) setPwdModalOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [gatewayModalOpen, mobileMenuOpen]);
+  }, [gatewayModalOpen, mobileMenuOpen, pwdModalOpen, savingPwd]);
 
   function handleAuthSuccess(nextToken: string, nextUser: UserSummary) {
     saveAuthSession(nextToken, nextUser);
@@ -250,13 +262,63 @@ function AppShell() {
     [pushToast]
   );
 
-  function handleLogout() {
+  async function handleLogout() {
+    const activeToken = token;
+    if (activeToken) {
+      try {
+        await logoutApi(gatewayUrl, activeToken);
+      } catch {
+        // Vẫn xóa phiên cục bộ nếu Gateway tạm không phản hồi
+      }
+    }
     clearAuthSession();
     setToken(null);
     setUser(null);
     setAuthMode("signin");
     setMobileMenuOpen(false);
-    pushToast({ tone: "info", title: "Đã đăng xuất khỏi AegisHealth" });
+    setPwdModalOpen(false);
+    pushToast({
+      tone: "info",
+      title: "Đã đăng xuất khỏi AegisHealth",
+      description: "JWT phiên làm việc cũ đã được thu hồi trên AI Security Gateway.",
+    });
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    if (newPwd.length < 8) {
+      setPwdError("Mật khẩu mới cần tối thiểu 8 ký tự.");
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError("Xác nhận mật khẩu mới chưa khớp.");
+      return;
+    }
+    setSavingPwd(true);
+    setPwdError(null);
+    try {
+      const res = await changePasswordApi(gatewayUrl, token, {
+        current_password: currentPwd,
+        new_password: newPwd,
+      });
+      saveAuthSession(res.access_token, res.user);
+      setToken(res.access_token);
+      setUser(res.user);
+      setPwdModalOpen(false);
+      setCurrentPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+      pushToast({
+        tone: "success",
+        title: "Đã đổi mật khẩu thành công",
+        description: "JWT cũ đã bị thu hồi tự động và phiên mới đã được kích hoạt.",
+      });
+    } catch (err: unknown) {
+      setPwdError(err instanceof Error ? err.message : "Đổi mật khẩu thất bại.");
+    } finally {
+      setSavingPwd(false);
+    }
   }
 
   function navigateSoc(tab: SocSubTab) {
@@ -611,7 +673,23 @@ function AppShell() {
                     </span>
                     <button
                       type="button"
-                      onClick={handleLogout}
+                      onClick={() => {
+                        setPwdError(null);
+                        setCurrentPwd("");
+                        setNewPwd("");
+                        setConfirmPwd("");
+                        setPwdModalOpen(true);
+                      }}
+                      title="Đổi mật khẩu"
+                      aria-label="Đổi mật khẩu"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    >
+                      <Key size={14} weight="duotone" aria-hidden="true" />
+                      <span className="hidden xl:inline">Mật khẩu</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleLogout()}
                       aria-label="Đăng xuất"
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
                     >
@@ -671,6 +749,109 @@ function AppShell() {
               </main>
             </div>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Đổi mật khẩu an toàn */}
+      <AnimatePresence>
+        {pwdModalOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => !savingPwd && setPwdModalOpen(false)}
+              className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.98, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.98, y: 4 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-full max-w-sm surface-card rounded-xl p-5 space-y-3.5"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Key size={16} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                  <span className="text-sm font-semibold text-[var(--text-primary)]">Đổi mật khẩu tài khoản</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !savingPwd && setPwdModalOpen(false)}
+                  aria-label="Đóng"
+                  className="rounded-md p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X size={14} weight="bold" aria-hidden="true" />
+                </button>
+              </div>
+              <form onSubmit={handleChangePassword} className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="pwd-current" className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Mật khẩu hiện tại
+                  </label>
+                  <input
+                    id="pwd-current"
+                    type="password"
+                    required
+                    value={currentPwd}
+                    onChange={(e) => setCurrentPwd(e.target.value)}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="pwd-new" className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Mật khẩu mới (≥ 8 ký tự)
+                  </label>
+                  <input
+                    id="pwd-new"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="pwd-confirm" className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Nhập lại mật khẩu mới
+                  </label>
+                  <input
+                    id="pwd-confirm"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmPwd}
+                    onChange={(e) => setConfirmPwd(e.target.value)}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                  />
+                </div>
+                {pwdError && <div className="rounded-lg badge-danger px-3 py-2 text-xs">{pwdError}</div>}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingPwd}
+                    onClick={() => setPwdModalOpen(false)}
+                    className="rounded-lg border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingPwd}
+                    className="rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer disabled:opacity-50"
+                  >
+                    {savingPwd ? "Đang cập nhật…" : "Cập nhật mật khẩu"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 

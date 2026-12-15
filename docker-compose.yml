@@ -10,6 +10,7 @@ services:
       EHR_HOST: 0.0.0.0
       EHR_PORT: 8001
       EHR_DB_PATH: /data/ehr_core.db
+      REQUIRE_GATEWAY_PROXY: "true"
     ports:
       - "8001:8001"
     volumes:
@@ -29,10 +30,16 @@ services:
       GATEWAY_PORT: 8000
       EHR_CORE_URL: http://ehr-core:8001
       SOC_DB_PATH: /data/security_soc.db
+      ML_MODEL_PATH: /app/ml/models/aegis_ensemble.joblib
+      ML_METRICS_PATH: /app/ml/reports/metrics.json
+      ML_REPORTS_DIR: /app/ml/reports
+      SOC_AUTH_REQUIRED: "true"
     ports:
       - "8000:8000"
     volumes:
       - soc_data:/data
+      - ./ml/models:/app/ml/models:ro
+      - ./ml/reports:/app/ml/reports:ro
 
   frontend:
     build:
@@ -41,6 +48,8 @@ services:
     container_name: aegis-frontend
     depends_on:
       - ai-gateway
+    environment:
+      VITE_GATEWAY_URL: ${VITE_GATEWAY_URL:-http://127.0.0.1:8000}
     ports:
       - "5173:5173"
 

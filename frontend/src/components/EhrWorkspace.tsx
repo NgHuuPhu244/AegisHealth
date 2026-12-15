@@ -11,15 +11,18 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Pill,
+  Plus,
   Users,
   X,
 } from "@phosphor-icons/react";
 import {
   ApiRequestError,
   createPrescriptionApi,
+  createRecordApi,
   exportAdminRecordsApi,
-  fetchLabResultApi,
+  fetchLabResultsApi,
   fetchPatientsApi,
+  fetchPrescriptionsApi,
   fetchRecordsApi,
   patchRecordApi,
 } from "../lib/api";
@@ -70,13 +73,18 @@ export function EhrWorkspace({
   const [draftDiagnosis, setDraftDiagnosis] = useState("");
   const [savingRecord, setSavingRecord] = useState(false);
 
-  // Kết quả xét nghiệm thật (GET /api/v1/lab-results/{id})
-  const [labResult, setLabResult] = useState<LabResultItem | null>(null);
-  const [loadingLab, setLoadingLab] = useState(false);
-  const [labError, setLabError] = useState<string | null>(null);
+  // Kết quả xét nghiệm & đơn thuốc thật lưu trong DB (không mất khi F5)
+  const [labResults, setLabResults] = useState<LabResultItem[]>([]);
+  const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>([]);
 
-  // Đơn thuốc đã kê trong phiên hiện tại (lưu theo patient_id để bác sĩ thấy ngay sau khi kê)
-  const [sessionPrescriptions, setSessionPrescriptions] = useState<PrescriptionItem[]>([]);
+  // Modal Tạo bệnh án mới (POST /api/v1/records)
+  const [newRecModalOpen, setNewRecModalOpen] = useState(false);
+  const [newRecPatientId, setNewRecPatientId] = useState<number>(1);
+  const [newRecIcd10, setNewRecIcd10] = useState("");
+  const [newRecDiagnosis, setNewRecDiagnosis] = useState("");
+  const [newRecVitals, setNewRecVitals] = useState("HA 120/80 mmHg | Mạch 72 l/p | SpO2 99%");
+  const [newRecNotes, setNewRecNotes] = useState("");
+  const [savingNewRec, setSavingNewRec] = useState(false);
 
   // Modal Kê đơn thuốc (POST /api/v1/prescriptions)
   const [rxModalOpen, setRxModalOpen] = useState(false);
@@ -96,6 +104,7 @@ export function EhrWorkspace({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         if (rxModalOpen && !savingRx) setRxModalOpen(false);
+        if (newRecModalOpen && !savingNewRec) setNewRecModalOpen(false);
         if (exportModalData) setExportModalData(null);
       } else if (
         e.key === "/" &&
@@ -109,24 +118,29 @@ export function EhrWorkspace({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [token, rxModalOpen, savingRx, exportModalData]);
+  }, [token, rxModalOpen, savingRx, newRecModalOpen, savingNewRec, exportModalData]);
 
   const loadClinicalData = useCallback(async () => {
     if (!token) return;
     setLoadingData(true);
     setDataError(null);
     try {
-      const [recList, ptList] = await Promise.all([
+      const [recList, ptList, rxList, labList] = await Promise.all([
         fetchRecordsApi(gatewayUrl, token),
         fetchPatientsApi(gatewayUrl, token),
+        fetchPrescriptionsApi(gatewayUrl, token),
+        fetchLabResultsApi(gatewayUrl, token),
       ]);
       setRecords(recList);
       setPatients(ptList);
+      setPrescriptions(rxList);
+      setLabResults(labList);
       setSelectedRecordId((prev) =>
         prev && recList.some((r) => r.id === prev) ? prev : recList[0]?.id ?? null
       );
       if (ptList[0]) {
         setRxPatientId((prev) => (ptList.some((p) => p.id === prev) ? prev : ptList[0].id));
+        setNewRecPatientId((prev) => (ptList.some((p) => p.id === prev) ? prev : ptList[0].id));
       }
     } catch (err: unknown) {
       if (
@@ -147,9 +161,9 @@ export function EhrWorkspace({
       setRecords([]);
       setPatients([]);
       setSelectedRecordId(null);
-      setLabResult(null);
+      setLabResults([]);
+      setPrescriptions([]);
       setEditingRecord(false);
-      setSessionPrescriptions([]);
       return;
     }
     void loadClinicalData();
@@ -193,9 +207,17 @@ export function EhrWorkspace({
   const selectedPatientRx = useMemo(
     () =>
       selectedRecord
-        ? sessionPrescriptions.filter((rx) => rx.patient_id === selectedRecord.patient_id)
+        ? prescriptions.filter((rx) => rx.patient_id === selectedRecord.patient_id)
         : [],
-    [selectedRecord, sessionPrescriptions]
+    [selectedRecord, prescriptions]
+  );
+
+  const selectedPatientLabs = useMemo(
+    () =>
+      selectedRecord
+        ? labResults.filter((lab) => lab.patient_id === selectedRecord.patient_id)
+        : [],
+    [selectedRecord, labResults]
   );
 
   const restrictedCount = useMemo(
@@ -205,8 +227,6 @@ export function EhrWorkspace({
 
   useEffect(() => {
     setEditingRecord(false);
-    setLabResult(null);
-    setLabError(null);
   }, [selectedRecordId]);
 
   function startEditRecord() {
@@ -248,18 +268,37 @@ export function EhrWorkspace({
     }
   }
 
-  async function handleFetchLabForSelected() {
-    if (!token || !selectedRecord) return;
-    setLoadingLab(true);
-    setLabError(null);
+  async function handleCreateRecord(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setSavingNewRec(true);
     try {
-      const lab = await fetchLabResultApi(gatewayUrl, token, selectedRecord.patient_id);
-      setLabResult(lab);
+      const created = await createRecordApi(gatewayUrl, token, {
+        patient_id: newRecPatientId,
+        icd10_code: newRecIcd10.trim().toUpperCase(),
+        diagnosis: newRecDiagnosis.trim(),
+        vitals_summary: newRecVitals.trim(),
+        clinical_notes: newRecNotes.trim(),
+      });
+      setRecords((prev) => [created, ...prev]);
+      setSelectedRecordId(created.id);
+      setNewRecModalOpen(false);
+      setNewRecIcd10("");
+      setNewRecDiagnosis("");
+      setNewRecNotes("");
+      pushToast({
+        tone: "success",
+        title: `Đã tạo hồ sơ bệnh án #${created.id}`,
+        description: `${created.patient_code} · ${created.patient_name}`,
+      });
     } catch (err: unknown) {
-      setLabResult(null);
-      setLabError(err instanceof Error ? err.message : "Không tải được kết quả xét nghiệm.");
+      pushToast({
+        tone: "error",
+        title: "Tạo hồ sơ bệnh án thất bại",
+        description: err instanceof Error ? err.message : "Không đủ quyền hoặc yêu cầu bị chặn.",
+      });
     } finally {
-      setLoadingLab(false);
+      setSavingNewRec(false);
     }
   }
 
@@ -274,7 +313,7 @@ export function EhrWorkspace({
         dosage: rxDosage.trim(),
         instructions: rxInstructions.trim(),
       });
-      setSessionPrescriptions((prev) => [created, ...prev]);
+      setPrescriptions((prev) => [created, ...prev]);
       setRxModalOpen(false);
       setRxMed("");
       setRxDosage("");
@@ -417,17 +456,30 @@ export function EhrWorkspace({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canPrescribe && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectedRecord) setRxPatientId(selectedRecord.patient_id);
-                  setRxModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-              >
-                <Pill size={14} weight="bold" aria-hidden="true" />
-                Kê đơn thuốc
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedRecord) setNewRecPatientId(selectedRecord.patient_id);
+                    setNewRecModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer"
+                >
+                  <Plus size={14} weight="bold" aria-hidden="true" />
+                  Tạo bệnh án
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedRecord) setRxPatientId(selectedRecord.patient_id);
+                    setRxModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
+                >
+                  <Pill size={14} weight="bold" aria-hidden="true" />
+                  Kê đơn thuốc
+                </button>
+              </>
             )}
             {canAdminExport && (
               <button
@@ -702,72 +754,76 @@ export function EhrWorkspace({
                         </p>
                       </div>
 
-                      {/* Đơn thuốc vừa kê trong phiên cho bệnh nhân này */}
-                      {selectedPatientRx.length > 0 && (
-                        <div className="border-t border-[var(--border-default)] pt-3.5 space-y-2">
-                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                            <Pill size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                            Đơn thuốc vừa kê trong phiên ({selectedPatientRx.length})
+                      {/* Đơn thuốc lưu thực tế trong CSDL cho bệnh nhân này */}
+                      <div className="border-t border-[var(--border-default)] pt-3.5 space-y-2">
+                        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                          <Pill size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                          Đơn thuốc điện tử ({selectedPatientRx.length})
+                        </div>
+                        {selectedPatientRx.length === 0 ? (
+                          <div className="text-xs text-[var(--text-muted)]">
+                            Chưa có đơn thuốc nào được kê cho bệnh nhân này.
                           </div>
+                        ) : (
                           <div className="space-y-2">
                             {selectedPatientRx.map((rx) => (
                               <div key={rx.id} className="surface-subtle rounded-lg p-3 text-xs space-y-1">
-                                <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="font-semibold text-[var(--text-primary)]">{rx.medication_name}</span>
                                   <span className="font-mono text-[11px] badge-brand px-2 py-0.5 rounded-md">
                                     {rx.dosage}
                                   </span>
                                 </div>
                                 <div className="text-[var(--text-secondary)]">{rx.instructions}</div>
+                                <div className="text-[10px] text-[var(--text-muted)] font-mono flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                  <span>{rx.doctor_name ? `Kê bởi ${rx.doctor_name}` : `BS #${rx.doctor_user_id}`}</span>
+                                  <span>{new Date(rx.created_at).toLocaleString("vi-VN")}</span>
+                                </div>
                               </div>
                             ))}
                           </div>
-                        </div>
-                      )}
+                        )}
+                      </div>
 
-                      {/* Tra cứu kết quả xét nghiệm thực tế */}
-                      <div className="border-t border-[var(--border-default)] pt-4 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                            <Flask size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                            Kết quả xét nghiệm cận lâm sàng
+                      {/* Danh sách kết quả xét nghiệm cận lâm sàng từ DB thật */}
+                      <div className="border-t border-[var(--border-default)] pt-4 space-y-2.5">
+                        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                          <Flask size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                          Kết quả xét nghiệm cận lâm sàng ({selectedPatientLabs.length})
+                        </div>
+
+                        {selectedPatientLabs.length === 0 ? (
+                          <div className="text-xs text-[var(--text-muted)]">
+                            Chưa có phiếu xét nghiệm cận lâm sàng cho bệnh nhân này.
                           </div>
-                          <button
-                            type="button"
-                            disabled={loadingLab}
-                            onClick={() => void handleFetchLabForSelected()}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
-                          >
-                            {loadingLab ? "Đang tải…" : "Tải kết quả xét nghiệm"}
-                          </button>
-                        </div>
-
-                        {labError && <div className="rounded-lg badge-danger px-3 py-2 text-xs">{labError}</div>}
-
-                        {labResult && (
-                          <div className="surface-subtle rounded-lg p-3.5 text-xs space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-semibold text-[var(--text-primary)]">{labResult.test_name}</span>
-                              <span className="font-mono text-[11px] text-[var(--text-muted)]">Lab #{labResult.id}</span>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
-                                <span className="text-[var(--text-muted)]">Kết quả: </span>
-                                <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                  {labResult.result_value}
-                                </span>
+                        ) : (
+                          <div className="space-y-2">
+                            {selectedPatientLabs.map((lab) => (
+                              <div key={lab.id} className="surface-subtle rounded-lg p-3.5 text-xs space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-[var(--text-primary)]">{lab.test_name}</span>
+                                  <span className="font-mono text-[11px] text-[var(--text-muted)]">Lab #{lab.id}</span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                    <span className="text-[var(--text-muted)]">Kết quả: </span>
+                                    <span className="font-mono font-semibold text-[var(--text-primary)]">
+                                      {lab.result_value}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[var(--text-muted)]">Tham chiếu: </span>
+                                    <span className="font-mono text-[var(--text-secondary)]">
+                                      {lab.reference_range}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="text-[var(--text-secondary)]">
+                                  <span className="font-semibold text-[var(--text-primary)]">Nhận định: </span>
+                                  {lab.interpretation}
+                                </div>
                               </div>
-                              <div>
-                                <span className="text-[var(--text-muted)]">Tham chiếu: </span>
-                                <span className="font-mono text-[var(--text-secondary)]">
-                                  {labResult.reference_range}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="text-[var(--text-secondary)]">
-                              <span className="font-semibold text-[var(--text-primary)]">Nhận định: </span>
-                              {labResult.interpretation}
-                            </div>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -824,6 +880,142 @@ export function EhrWorkspace({
           </div>
         </div>
       )}
+
+      {/* MODAL TẠO BỆNH ÁN MỚI */}
+      <AnimatePresence>
+        {newRecModalOpen && (
+          <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => !savingNewRec && setNewRecModalOpen(false)}
+              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.98, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.98, y: 4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-full max-w-md surface-card rounded-xl p-5 space-y-4 overscroll-contain"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <FileText size={18} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">Tạo hồ sơ bệnh án mới</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !savingNewRec && setNewRecModalOpen(false)}
+                  aria-label="Đóng"
+                  className="rounded-md p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X size={16} weight="bold" aria-hidden="true" />
+                </button>
+              </div>
+
+              <form onSubmit={handleCreateRecord} className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="rec-patient" className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Bệnh nhân
+                  </label>
+                  <select
+                    id="rec-patient"
+                    value={newRecPatientId}
+                    onChange={(e) => setNewRecPatientId(Number(e.target.value))}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                  >
+                    {patients.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.patient_code} — {p.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <label htmlFor="rec-icd" className="block text-xs font-semibold text-[var(--text-primary)]">
+                      Mã ICD-10
+                    </label>
+                    <input
+                      id="rec-icd"
+                      type="text"
+                      required
+                      placeholder="VD: I10"
+                      value={newRecIcd10}
+                      onChange={(e) => setNewRecIcd10(e.target.value)}
+                      className="w-full rounded-lg aegis-input px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="col-span-2 space-y-1">
+                    <label htmlFor="rec-diag" className="block text-xs font-semibold text-[var(--text-primary)]">
+                      Chẩn đoán chính
+                    </label>
+                    <input
+                      id="rec-diag"
+                      type="text"
+                      required
+                      placeholder="VD: Tăng huyết áp vô căn…"
+                      value={newRecDiagnosis}
+                      onChange={(e) => setNewRecDiagnosis(e.target.value)}
+                      className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="rec-vitals" className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Chỉ số sinh hiệu
+                  </label>
+                  <input
+                    id="rec-vitals"
+                    type="text"
+                    required
+                    value={newRecVitals}
+                    onChange={(e) => setNewRecVitals(e.target.value)}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="rec-notes" className="block text-xs font-semibold text-[var(--text-primary)]">
+                    Ghi chú lâm sàng
+                  </label>
+                  <textarea
+                    id="rec-notes"
+                    rows={3}
+                    required
+                    placeholder="Triệu chứng, tiền sử, hướng điều trị…"
+                    value={newRecNotes}
+                    onChange={(e) => setNewRecNotes(e.target.value)}
+                    className="w-full rounded-lg aegis-input px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingNewRec}
+                    onClick={() => setNewRecModalOpen(false)}
+                    className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingNewRec}
+                    className="rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer disabled:opacity-50"
+                  >
+                    {savingNewRec ? "Đang tạo…" : "Lưu hồ sơ mới"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* MODAL KÊ ĐƠN THUỐC */}
       <AnimatePresence>

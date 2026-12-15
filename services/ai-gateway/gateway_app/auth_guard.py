@@ -88,3 +88,37 @@ class LoginBruteForceGuard:
         pkey = self._pair_key(client_ip, email)
         self._pair_fails.pop(pkey, None)
         self._locked_until.pop(pkey, None)
+
+
+class RegistrationRateLimiter:
+    """Giới hạn số lần tạo tài khoản mới trên POST /api/v1/auth/register theo IP nguồn (chống spam tài khoản ảo)."""
+
+    def __init__(self, *, max_requests: int = 5, window_seconds: float = 600.0) -> None:
+        self.max_requests = max(1, int(max_requests))
+        self.window_seconds = float(window_seconds)
+        self._attempts: dict[str, deque[float]] = defaultdict(deque)
+
+    def reset(self) -> None:
+        self._attempts.clear()
+
+    def _prune(self, bucket: deque[float], now: float) -> None:
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+
+    def check_limited(self, client_ip: str) -> tuple[bool, int, int]:
+        """Trả về (is_limited, retry_after_seconds, recent_count)."""
+        now = time.monotonic()
+        bucket = self._attempts[client_ip]
+        self._prune(bucket, now)
+        if len(bucket) >= self.max_requests:
+            retry_after = max(1, int(math.ceil((bucket[0] + self.window_seconds) - now)))
+            return True, retry_after, len(bucket)
+        return False, 0, len(bucket)
+
+    def record_attempt(self, client_ip: str) -> int:
+        now = time.monotonic()
+        bucket = self._attempts[client_ip]
+        self._prune(bucket, now)
+        bucket.append(now)
+        return len(bucket)

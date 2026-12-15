@@ -28,13 +28,18 @@ Các giá trị `role` hợp lệ: `PATIENT`, `NURSE`, `DOCTOR`, `ADMIN`.
 | Method | Path | Mô tả | Vai trò hợp lệ |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/auth/login` | Đăng nhập email + password, trả `access_token` và thông tin user | Công khai |
-| `POST` | `/api/v1/auth/register` | Tự đăng ký tài khoản bệnh nhân (server luôn khóa cứng `role="PATIENT"`, tạo hồ sơ bệnh nhân & bệnh án khởi tạo, trả `201` + JWT; từ chối email trùng `409`) | Công khai |
+| `POST` | `/api/v1/auth/register` | Tự đăng ký tài khoản bệnh nhân (server luôn khóa cứng `role="PATIENT"`, tạo hồ sơ bệnh nhân & bệnh án khởi tạo, trả `201` + JWT; chặn BOPLA & rate-limit `429`) | Công khai |
+| `POST` | `/api/v1/auth/logout` | Đăng xuất thật phía máy chủ — AI Gateway thu hồi ngay `jti` hiện tại vào `revoked_tokens` | Đã đăng nhập |
+| `POST` | `/api/v1/auth/change-password` | Đổi mật khẩu an toàn, cấp JWT mới và AI Gateway tự động thu hồi `jti` cũ | Đã đăng nhập |
 | `GET` | `/api/v1/auth/me` | Trả thông tin người dùng hiện tại + ngữ cảnh khoa/ca trực | Đã đăng nhập |
 | `GET` | `/api/v1/patients` | Danh sách bệnh nhân trong phạm vi quyền (hoặc toàn bộ nếu bật lỗ hổng) | `DOCTOR`, `NURSE`, `ADMIN`, `PATIENT` (chỉ chính mình) |
 | `GET` | `/api/v1/records` | Danh sách bệnh án trong phạm vi quyền | Đã đăng nhập |
+| `POST` | `/api/v1/records` | Tạo hồ sơ bệnh án mới *(điểm kiểm thử BFLA)* | `DOCTOR`, `ADMIN` |
 | `GET` | `/api/v1/records/{record_id}` | Chi tiết 1 hồ sơ bệnh án *(điểm kiểm thử BOLA & Insider)* | Chủ sở hữu / Bác sĩ phụ trách / Điều dưỡng cùng khoa / Admin |
 | `PATCH` | `/api/v1/records/{record_id}` | Cập nhật ghi chú / sinh hiệu *(điểm kiểm thử BOPLA / Mass Assignment)* | `DOCTOR`, `NURSE`, `ADMIN` |
-| `GET` | `/api/v1/lab-results/{result_id}` | Chi tiết kết quả xét nghiệm *(điểm kiểm thử BOLA)* | Chủ sở hữu / Bác sĩ / Điều dưỡng / Admin |
+| `GET` | `/api/v1/lab-results` | Danh sách kết quả xét nghiệm (hỗ trợ `?patient_id=`, kiểm thử BOLA) | Đã đăng nhập (theo phạm vi quyền) |
+| `GET` | `/api/v1/lab-results/{result_id}` | Chi tiết kết quả xét nghiệm *(điểm kiểm thử BOLA)* | Chủ sở hữu / Bác sĩ / Điều dưỡng cùng khoa / Admin |
+| `GET` | `/api/v1/prescriptions` | Danh sách đơn thuốc lưu DB thật (hỗ trợ `?patient_id=`, kiểm thử BOLA) | Đã đăng nhập (theo phạm vi quyền) |
 | `POST` | `/api/v1/prescriptions` | Kê đơn thuốc *(điểm kiểm thử BFLA)* | `DOCTOR`, `ADMIN` |
 | `GET` | `/api/v1/admin/export-records` | Xuất toàn bộ hồ sơ bệnh án hệ thống *(điểm kiểm thử BFLA)* | `ADMIN` |
 
@@ -149,10 +154,11 @@ Bắt buộc gửi header: `X-Internal-Service-Key: <INTERNAL_SERVICE_KEY>`.
 }
 ```
 
-Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `BRUTE_FORCE_LOGIN`, `OVERSIZED_PAYLOAD`, `REVOKED_SESSION`, `BLOCKED_IP`.
+Các giá trị `predicted_class` hợp lệ từ AI Gateway: `NORMAL`, `BOLA_IDOR`, `BFLA`, `BOPLA_MASS_ASSIGNMENT`, `INSIDER_ABUSE`, `ANOMALY_ZERO_DAY`, `JWT_TAMPERING`, `BRUTE_FORCE_LOGIN`, `REGISTER_ABUSE`, `OVERSIZED_PAYLOAD`, `REVOKED_SESSION`, `BLOCKED_IP`.
 
 Các giá trị `decision` hợp lệ: `ALLOW`, `ALERT`, `BLOCK`, `BLOCK_AND_REVOKE`, `REVOKED_TOKEN`, `IP_BLOCKED`, `RATE_LIMITED` (`HTTP 429` + `Retry-After`).
 
 > **Bảo vệ sản phẩm thực tế & Control Plane SOC:**
-> - AI Gateway **không đọc bất kỳ header giả lập giờ/demo nào** (luôn dùng đồng hồ máy chủ thật), tự lọc header nội bộ giả mạo (`X-Internal-Service-Key`, `X-Aegis-*`), giới hạn kích thước body (`MAX_REQUEST_BODY_BYTES`, mặc định 1MB → `413`), và tự động gắn header chống lưu đệm dữ liệu y tế (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`).
-> - Khi đặt `SOC_AUTH_REQUIRED=true` trong `.env`, các endpoint thay đổi cấu hình (`PATCH /gateway/policy`, `DELETE /gateway/events`, `POST/DELETE /gateway/revoked-tokens`, `POST/DELETE /gateway/blocked-ips`, `PATCH /gateway/lab-config`, `PATCH /gateway/events/{id}/feedback`, `POST /gateway/reload-model`) yêu cầu `Authorization: Bearer <ADMIN_JWT>` hoặc header `X-SOC-Admin-Key`.
+> - Khi đặt `REQUIRE_GATEWAY_PROXY=true` trên EHR Core, mọi gọi trực tiếp tới `:8001/api/v1/*` không mang đúng khóa biên `X-Aegis-Proxy-Secret` (AI Gateway lọc từ client và tự chèn trước khi forward) bị từ chối `HTTP 403 DIRECT_EHR_ACCESS_FORBIDDEN`.
+> - AI Gateway **không đọc bất kỳ header giả lập giờ/demo nào** (luôn dùng đồng hồ máy chủ thật), tự lọc header nội bộ giả mạo (`X-Internal-Service-Key`, `X-Aegis-Proxy-Secret`, `X-Aegis-*`), giới hạn kích thước body (`MAX_REQUEST_BODY_BYTES`, mặc định 1MB → `413`), và tự động gắn header chống lưu đệm dữ liệu y tế (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`).
+> - Khi đặt `SOC_AUTH_REQUIRED=true` trong `.env`, **toàn bộ Control Plane SOC** (cả ĐỌC lẫn GHI `/gateway/*`, xuất CSV, biểu đồ và WebSocket `/ws/telemetry?token=...`) đều bắt buộc xác thực `Authorization: Bearer <ADMIN_JWT>` hoặc `X-SOC-Admin-Key` (chỉ giữ `/gateway/health` trả trạng thái rút gọn).

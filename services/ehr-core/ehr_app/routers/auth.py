@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..deps import get_app_settings, get_current_user, get_db
 from ..models import Department, MedicalRecord, Patient, User
-from ..schemas import LoginRequest, LoginResponse, RegisterRequest, UserSummary
+from ..schemas import ChangePasswordRequest, LoginRequest, LoginResponse, RegisterRequest, UserSummary
 from ..security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -148,3 +148,40 @@ def get_me(
     db: Session = Depends(get_db),
 ):
     return _build_user_summary(db, current_user)
+
+
+@router.post("/change-password", response_model=LoginResponse)
+def change_password(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+):
+    """Đổi mật khẩu an toàn và cấp JWT phiên mới (AI Gateway sẽ tự động thu hồi JWT cũ)."""
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mật khẩu hiện tại không chính xác.",
+        )
+    if payload.new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mật khẩu mới phải khác mật khẩu hiện tại.",
+        )
+    current_user.password_hash = hash_password(payload.new_password)
+    db.commit()
+    db.refresh(current_user)
+
+    summary = _build_user_summary(db, current_user)
+    token = create_access_token(
+        user_id=current_user.id,
+        email=current_user.email,
+        full_name=current_user.full_name,
+        role=current_user.role,
+        department_id=current_user.department_id,
+        patient_id=summary.patient_id,
+        secret=settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+        expire_minutes=settings.jwt_expire_minutes,
+    )
+    return LoginResponse(access_token=token, user=summary)

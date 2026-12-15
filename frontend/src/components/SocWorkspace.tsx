@@ -158,22 +158,22 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     if (statsThrottleRef.current !== null) return;
     statsThrottleRef.current = window.setTimeout(() => {
       statsThrottleRef.current = null;
-      fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
-      fetchActiveSessions(gatewayUrl).then(setActiveSessions).catch(() => {});
+      fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
+      fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
     }, 800);
-  }, [gatewayUrl]);
+  }, [gatewayUrl, socAuth]);
 
   const runAuditVerify = useCallback(async () => {
     setVerifyingAudit(true);
     try {
-      const res = await verifyAuditChainApi(gatewayUrl);
+      const res = await verifyAuditChainApi(gatewayUrl, socAuth);
       setAuditStatus(res);
     } catch {
       setAuditStatus(null);
     } finally {
       setVerifyingAudit(false);
     }
-  }, [gatewayUrl]);
+  }, [gatewayUrl, socAuth]);
 
   const loadSnapshot = useCallback(
     async (customFilters?: EventFilterParams) => {
@@ -183,13 +183,13 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         setLoadError(null);
         const [h, p, s, evs, rvk, ips, sess, audit] = await Promise.all([
           fetchGatewayHealth(gatewayUrl),
-          fetchGatewayPolicy(gatewayUrl),
-          fetchGatewayStats(gatewayUrl),
-          fetchGatewayEvents(gatewayUrl, activeFilters),
-          fetchRevokedTokens(gatewayUrl),
-          fetchBlockedIps(gatewayUrl),
-          fetchActiveSessions(gatewayUrl),
-          verifyAuditChainApi(gatewayUrl),
+          fetchGatewayPolicy(gatewayUrl, socAuth),
+          fetchGatewayStats(gatewayUrl, socAuth),
+          fetchGatewayEvents(gatewayUrl, activeFilters, socAuth),
+          fetchRevokedTokens(gatewayUrl, socAuth),
+          fetchBlockedIps(gatewayUrl, socAuth),
+          fetchActiveSessions(gatewayUrl, socAuth),
+          verifyAuditChainApi(gatewayUrl, socAuth),
         ]);
         setHealth(h);
         setPolicy(p);
@@ -199,7 +199,6 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         setBlockedIps(ips);
         setActiveSessions(sess);
         setAuditStatus(audit);
-        // Ưu tiên chọn sự cố bất thường gần nhất thay vì chọn sự kiện NORMAL vô hại
         const firstAlert = evs.find((item) => item.predicted_class !== "NORMAL");
         setSelectedEvent((prev) =>
           prev && evs.some((item) => item.id === prev.id)
@@ -212,7 +211,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         setLoadingEvents(false);
       }
     },
-    [gatewayUrl]
+    [gatewayUrl, socAuth]
   );
 
   useEffect(() => {
@@ -225,7 +224,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     let reconnectTimer: number | null = null;
 
     function connectWs() {
-      const ws = new WebSocket(toWebSocketUrl(gatewayUrl));
+      const ws = new WebSocket(toWebSocketUrl(gatewayUrl, socAuth));
       wsRef.current = ws;
 
       ws.onopen = () => setWsConnected(true);
@@ -258,7 +257,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
           scheduleStatsRefresh();
 
           if (ev.decision === "BLOCK_AND_REVOKE") {
-            fetchRevokedTokens(gatewayUrl).then(setRevokedTokens).catch(() => {});
+            fetchRevokedTokens(gatewayUrl, socAuth).then(setRevokedTokens).catch(() => {});
           }
 
           const f = filtersRef.current;
@@ -301,16 +300,16 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
       }
       wsRef.current?.close();
     };
-  }, [gatewayUrl, scheduleStatsRefresh]);
+  }, [gatewayUrl, socAuth, scheduleStatsRefresh]);
 
   useEffect(() => {
     if (activeTab !== "sessions") return;
-    fetchActiveSessions(gatewayUrl).then(setActiveSessions).catch(() => {});
+    fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
     const timer = window.setInterval(() => {
-      fetchActiveSessions(gatewayUrl).then(setActiveSessions).catch(() => {});
+      fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [activeTab, gatewayUrl]);
+  }, [activeTab, gatewayUrl, socAuth]);
 
   function handleToggleStreamPause() {
     if (streamPaused) {
@@ -332,7 +331,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     setFilters(normalized);
     setLoadingEvents(true);
     try {
-      const evs = await fetchGatewayEvents(gatewayUrl, normalized);
+      const evs = await fetchGatewayEvents(gatewayUrl, normalized, socAuth);
       setEvents(evs);
       const firstAlert = evs.find((e) => e.predicted_class !== "NORMAL");
       setSelectedEvent(firstAlert ?? evs[0] ?? null);
@@ -379,7 +378,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
       );
       setEvents((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
       setSelectedEvent((prev) => (prev?.id === updated.id ? updated : prev));
-      fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+      fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
       pushToast({
         tone: "success",
         title: `Đã gắn nhãn ${label} cho Event #${eventId}`,
@@ -397,8 +396,8 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
   async function handleManualBlockIp(ip: string, reason: string) {
     try {
       await blockIpApi(gatewayUrl, { client_ip: ip, reason }, socAuth);
-      setBlockedIps(await fetchBlockedIps(gatewayUrl));
-      fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+      setBlockedIps(await fetchBlockedIps(gatewayUrl, socAuth));
+      fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
       pushToast({
         tone: "warning",
         title: `Đã cô lập IP ${ip}`,
@@ -429,8 +428,8 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
           },
           socAuth
         );
-        setRevokedTokens(await fetchRevokedTokens(gatewayUrl));
-        fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+        setRevokedTokens(await fetchRevokedTokens(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
         pushToast({ tone: "warning", title: "Đã thu hồi phiên JWT thành công" });
       } else if (pendingConfirm.kind === "block_ip") {
         const ev = pendingConfirm.ev;
@@ -442,18 +441,18 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
           },
           socAuth
         );
-        setBlockedIps(await fetchBlockedIps(gatewayUrl));
-        fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+        setBlockedIps(await fetchBlockedIps(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
         pushToast({ tone: "warning", title: `Đã cô lập địa chỉ IP ${ev.client_ip}` });
       } else if (pendingConfirm.kind === "unblock_ip") {
         await unblockIpApi(gatewayUrl, pendingConfirm.ip, socAuth);
-        setBlockedIps(await fetchBlockedIps(gatewayUrl));
-        fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+        setBlockedIps(await fetchBlockedIps(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
         pushToast({ tone: "success", title: `Đã gỡ cô lập IP ${pendingConfirm.ip}` });
       } else if (pendingConfirm.kind === "restore_token") {
         await restoreTokenApi(gatewayUrl, pendingConfirm.jti, socAuth);
-        setRevokedTokens(await fetchRevokedTokens(gatewayUrl));
-        fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
+        setRevokedTokens(await fetchRevokedTokens(gatewayUrl, socAuth));
+        fetchGatewayStats(gatewayUrl, socAuth).then(setStats).catch(() => {});
         pushToast({ tone: "success", title: "Đã khôi phục phiên JWT" });
       }
       setPendingConfirm(null);
@@ -726,6 +725,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
           {activeTab === "live" && (
             <LiveFeedTab
               gatewayUrl={gatewayUrl}
+              socAuth={socAuth}
               stats={stats}
               events={events}
               selectedEvent={selectedEvent}
@@ -749,9 +749,9 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
               blockedIps={blockedIps}
               revokedTokens={revokedTokens}
               onRefresh={() => {
-                fetchActiveSessions(gatewayUrl).then(setActiveSessions).catch(() => {});
-                fetchBlockedIps(gatewayUrl).then(setBlockedIps).catch(() => {});
-                fetchRevokedTokens(gatewayUrl).then(setRevokedTokens).catch(() => {});
+                fetchActiveSessions(gatewayUrl, socAuth).then(setActiveSessions).catch(() => {});
+                fetchBlockedIps(gatewayUrl, socAuth).then(setBlockedIps).catch(() => {});
+                fetchRevokedTokens(gatewayUrl, socAuth).then(setRevokedTokens).catch(() => {});
               }}
               onManualBlockIp={handleManualBlockIp}
               onRequestUnblockIp={(ip) => setPendingConfirm({ kind: "unblock_ip", ip })}
@@ -789,6 +789,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
             >
               <ReportsAuditTab
                 gatewayUrl={gatewayUrl}
+                socAuth={socAuth}
                 auditStatus={auditStatus}
                 verifyingAudit={verifyingAudit}
                 onVerifyAudit={() => void runAuditVerify()}

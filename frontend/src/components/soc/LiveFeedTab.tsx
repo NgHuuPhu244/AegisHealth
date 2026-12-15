@@ -17,9 +17,9 @@ import {
   WarningOctagon,
   X,
 } from "@phosphor-icons/react";
-import { getEventsCsvExportUrl } from "../../lib/api";
+import { downloadEventsCsvApi } from "../../lib/api";
 import { FEATURE_META_LIST, OWASP_CLASS_MAP } from "../../lib/socLabels";
-import type { EventFilterParams, SecurityEvent, SocStats } from "../../types";
+import type { EventFilterParams, SecurityEvent, SocAuthHeaders, SocStats } from "../../types";
 import { useToast } from "../ui/ToastProvider";
 import {
   ThreatTimelineChart,
@@ -163,6 +163,7 @@ const EventRow = memo(function EventRow({ ev, selected, isFresh, onSelect }: Row
 
 interface Props {
   gatewayUrl: string;
+  socAuth: SocAuthHeaders;
   stats: SocStats | null;
   events: SecurityEvent[];
   selectedEvent: SecurityEvent | null;
@@ -181,6 +182,7 @@ interface Props {
 
 export function LiveFeedTab({
   gatewayUrl,
+  socAuth,
   stats,
   events,
   selectedEvent,
@@ -512,14 +514,22 @@ export function LiveFeedTab({
                   )}
                 </button>
 
-                <a
-                  href={getEventsCsvExportUrl(gatewayUrl)}
-                  download="aegishealth_security_events.csv"
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadEventsCsvApi(gatewayUrl, socAuth).catch((err: unknown) => {
+                      pushToast({
+                        tone: "error",
+                        title: "Không xuất được CSV",
+                        description: err instanceof Error ? err.message : "Kiểm tra lại quyền quản trị SOC.",
+                      });
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
                 >
                   <FileCsv size={13} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
                   CSV
-                </a>
+                </button>
               </div>
             </div>
 

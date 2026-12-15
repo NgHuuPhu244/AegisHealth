@@ -17,7 +17,7 @@ from sqlalchemy import desc, select
 
 from .alert_notifier import AlertWebhookNotifier
 from .audit_chain import GENESIS_HASH, SecurityFileLogger, compute_event_hash
-from .auth_guard import LoginBruteForceGuard
+from .auth_guard import LoginBruteForceGuard, RegistrationRateLimiter
 from .config import GatewaySettings, get_gateway_settings
 from .context_client import EhrContextClient
 from .database import SocBase, ensure_mysql_database_exists, ensure_soc_schema_migrations, make_soc_session_factory
@@ -42,6 +42,7 @@ HOP_BY_HOP_HEADERS = {
 
 STRIPPED_INCOMING_HEADERS = {
     "x-internal-service-key",
+    "x-aegis-proxy-secret",
     "x-aegis-gateway",
     "x-aegis-decision",
     "x-aegis-risk-score",
@@ -146,6 +147,10 @@ def create_gateway_app(
         window_seconds=60.0,
         lockout_seconds=cfg.login_lockout_seconds,
     )
+    register_guard = RegistrationRateLimiter(
+        max_requests=cfg.register_max_per_window,
+        window_seconds=float(cfg.register_window_seconds),
+    )
     alert_notifier = AlertWebhookNotifier(
         webhook_url=cfg.alert_webhook_url,
         min_risk=cfg.alert_webhook_min_risk,
@@ -192,6 +197,7 @@ def create_gateway_app(
     application.state.detector = detector
     application.state.window_tracker = window_tracker
     application.state.auth_guard = auth_guard
+    application.state.register_guard = register_guard
     application.state.alert_notifier = alert_notifier
     application.state.security_logger = security_logger
     application.state.ws_manager = ws_manager
@@ -209,6 +215,20 @@ def create_gateway_app(
 
     @application.websocket("/ws/telemetry")
     async def ws_telemetry(websocket: WebSocket):
+        if cfg.soc_auth_required:
+            with session_local() as db:
+                ok, _code, detail = soc.verify_soc_admin_credentials(
+                    cfg=cfg,
+                    db=db,
+                    authorization=websocket.headers.get("authorization"),
+                    x_soc_admin_key=websocket.headers.get("x-soc-admin-key"),
+                    query_token=websocket.query_params.get("token"),
+                    query_admin_key=websocket.query_params.get("admin_key"),
+                )
+            if not ok:
+                await websocket.close(code=1008, reason=detail[:120] or "SOC Admin auth required")
+                return
+
         await ws_manager.connect(websocket)
         try:
             while True:
@@ -426,6 +446,62 @@ def create_gateway_app(
                     ),
                 )
 
+        # 0.30. Chống spam tạo tài khoản hàng loạt tại POST /api/v1/auth/register
+        is_register_post = full_path == "/api/v1/auth/register" and request.method.upper() == "POST"
+        if is_register_post:
+            reg_limited, reg_retry_after, reg_count = register_guard.check_limited(client_ip)
+            if reg_limited and security_mode == "ENFORCE":
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                reg_reasons = [
+                    f"Chặn lạm dụng đăng ký tài khoản: IP {client_ip} đã vượt ngưỡng {reg_count} lượt/{cfg.register_window_seconds}s",
+                    f"Thử lại sau {reg_retry_after}s",
+                ]
+                event_payload = await _persist_and_broadcast(
+                    session_local=session_local,
+                    ws_manager=ws_manager,
+                    alert_notifier=alert_notifier,
+                    bg_tasks=bg_tasks,
+                    security_logger=security_logger,
+                    audit_lock=audit_lock,
+                    client_ip=client_ip,
+                    method=request.method,
+                    path=full_path,
+                    status_code=429,
+                    user_id=None,
+                    user_email=str(body_json.get("email")).strip().lower()
+                    if isinstance(body_json, dict) and body_json.get("email")
+                    else None,
+                    user_role="ANON",
+                    jti=None,
+                    risk_score=82.0,
+                    predicted_class="REGISTER_ABUSE",
+                    decision="RATE_LIMITED",
+                    security_mode=security_mode,
+                    model_engine=detector.model_engine,
+                    latency_ms=latency_ms,
+                    reasons=reg_reasons,
+                    features={},
+                )
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": f"Bạn đã tạo quá nhiều tài khoản từ IP này. Vui lòng thử lại sau {reg_retry_after} giây.",
+                        "decision": "RATE_LIMITED",
+                        "predicted_class": "REGISTER_ABUSE",
+                        "retry_after_seconds": reg_retry_after,
+                        "event_id": event_payload["id"],
+                    },
+                    headers=_apply_security_headers(
+                        {
+                            "Retry-After": str(reg_retry_after),
+                            "X-Aegis-Decision": "RATE_LIMITED",
+                            "X-Aegis-Risk-Score": "82.0",
+                            "X-Aegis-Class": "REGISTER_ABUSE",
+                        },
+                        full_path,
+                    ),
+                )
+
         # 0.5. Phát hiện giả mạo chữ ký JWT / tấn công alg:none (OWASP API2:2023)
         if jwt_info.status == "TAMPERED":
             claimed_role = (jwt_info.unverified_claims or {}).get("role", "UNKNOWN")
@@ -517,10 +593,66 @@ def create_gateway_app(
                 ),
             )
 
+        # 1.5. Xử lý đăng xuất thật phía máy chủ (POST /api/v1/auth/logout -> thu hồi ngay jti hiện tại)
+        if full_path == "/api/v1/auth/logout" and request.method.upper() == "POST":
+            if jwt_info.status != "VALID" or not jti:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Thiếu hoặc JWT không hợp lệ khi đăng xuất."},
+                    headers=_apply_security_headers({}, full_path),
+                )
+            with session_local() as db:
+                if db.scalar(select(RevokedToken).where(RevokedToken.jti == jti)) is None:
+                    db.add(
+                        RevokedToken(
+                            jti=jti,
+                            user_email=user_email,
+                            user_role=user_role,
+                            reason="Người dùng chủ động đăng xuất",
+                            revoked_by="USER_LOGOUT",
+                        )
+                    )
+                    db.commit()
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            event_payload = await _persist_and_broadcast(
+                session_local=session_local,
+                ws_manager=ws_manager,
+                security_logger=security_logger,
+                audit_lock=audit_lock,
+                client_ip=client_ip,
+                method=request.method,
+                path=full_path,
+                status_code=200,
+                user_id=user_id,
+                user_email=user_email,
+                user_role=user_role,
+                jti=jti,
+                risk_score=4.0,
+                predicted_class="NORMAL",
+                decision="ALLOW",
+                security_mode=security_mode,
+                model_engine=detector.model_engine,
+                latency_ms=latency_ms,
+                reasons=["Đăng xuất chủ động — đã thu hồi JWT (jti) phía máy chủ"],
+                features={},
+            )
+            return JSONResponse(
+                status_code=200,
+                content={"logged_out": True, "revoked_jti": jti, "event_id": event_payload["id"]},
+                headers=_apply_security_headers(
+                    {"X-Aegis-Decision": "ALLOW", "X-Aegis-Risk-Score": "4.0", "X-Aegis-Class": "NORMAL"},
+                    full_path,
+                ),
+            )
+
         # 2. Tra cứu ngữ cảnh bệnh viện từ EHR Internal Context API (có TTL cache)
         ctx_client: EhrContextClient = request.app.state.context_client
         user_ctx = await ctx_client.get_user_context(user_id) if user_id is not None else None
         resource_type, resource_id = parse_resource_target(full_path)
+        if resource_type is None and full_path in {"/api/v1/prescriptions", "/api/v1/lab-results"}:
+            qp_pid = (request.query_params.get("patient_id") or "").strip()
+            if qp_pid.isdigit():
+                resource_type, resource_id = "patient", int(qp_pid)
         resource_ctx = (
             await ctx_client.get_resource_context(resource_type, resource_id)
             if resource_type and resource_id is not None
@@ -639,6 +771,7 @@ def create_gateway_app(
         }
         forward_headers["X-Forwarded-For"] = client_ip
         forward_headers["X-Aegis-Gateway"] = "1"
+        forward_headers["X-Aegis-Proxy-Secret"] = cfg.internal_service_key
 
         http_client: httpx.AsyncClient = request.app.state.http_client
         try:
@@ -698,6 +831,25 @@ def create_gateway_app(
                     ]
             elif upstream.status_code == 200:
                 auth_guard.record_success(client_ip, target_login_email)
+
+        if is_register_post and upstream.status_code in {201, 409}:
+            register_guard.record_attempt(client_ip)
+
+        # Nếu người dùng vừa đổi mật khẩu thành công (200), thu hồi ngay JWT cũ (jti cũ) để vô hiệu hóa phiên cũ
+        is_change_password_post = full_path == "/api/v1/auth/change-password" and request.method.upper() == "POST"
+        if is_change_password_post and upstream.status_code == 200 and jti:
+            with session_local() as db:
+                if db.scalar(select(RevokedToken).where(RevokedToken.jti == jti)) is None:
+                    db.add(
+                        RevokedToken(
+                            jti=jti,
+                            user_email=user_email,
+                            user_role=user_role,
+                            reason="Tự động thu hồi JWT cũ sau khi đổi mật khẩu",
+                            revoked_by="PASSWORD_CHANGED",
+                        )
+                    )
+                    db.commit()
 
         await _persist_and_broadcast(
             session_local=session_local,

@@ -77,11 +77,30 @@ class HybridRiskEngine:
         path: str,
         resource_ctx: dict[str, Any] | None = None,
     ) -> DetectionResult:
-        if path in {"/api/v1/auth/login", "/api/v1/auth/me"}:
+        if path in {"/api/v1/auth/login", "/api/v1/auth/me", "/api/v1/auth/logout"}:
             return DetectionResult(
                 risk_score=4.0,
                 predicted_class="NORMAL",
                 reasons=["Yêu cầu xác thực / thông tin phiên thông thường"],
+                model_engine=self.model_engine,
+            )
+
+        if path in {"/api/v1/auth/register", "/api/v1/auth/change-password"}:
+            suspicious_fields = int(features.get("suspicious_body_field_count", 0))
+            if suspicious_fields > 0:
+                return DetectionResult(
+                    risk_score=92.0,
+                    predicted_class="BOPLA_MASS_ASSIGNMENT",
+                    reasons=[
+                        f"Phát hiện chèn {suspicious_fields} trường đặc quyền/nhạy cảm (role, is_active, department_id…) tại {path}",
+                        "Nghi ngờ tấn công Mass Assignment / leo thang đặc quyền khi đăng ký hoặc cập nhật tài khoản (OWASP API3:2023)",
+                    ],
+                    model_engine=self.model_engine,
+                )
+            return DetectionResult(
+                risk_score=6.0,
+                predicted_class="NORMAL",
+                reasons=["Yêu cầu quản lý tài khoản hợp lệ, không phát hiện trường nhạy cảm bất thường"],
                 model_engine=self.model_engine,
             )
 
@@ -229,8 +248,8 @@ class HybridRiskEngine:
         }
 
         if features["owner_mismatch"] == 1:
-            class_scores["BOLA_IDOR"] += 64.0
-            reasons.append("Truy cập hồ sơ không thuộc quyền sở hữu của bệnh nhân (+64)")
+            class_scores["BOLA_IDOR"] += 78.0
+            reasons.append("Truy cập hồ sơ không thuộc quyền sở hữu của bệnh nhân (+78)")
         if role == "PATIENT" and features["unique_resource_ids_60s"] >= 2:
             bonus = min(22.0, float(features["unique_resource_ids_60s"]) * 6.0)
             class_scores["BOLA_IDOR"] += bonus

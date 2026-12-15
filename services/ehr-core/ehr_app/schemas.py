@@ -22,15 +22,13 @@ class RegisterRequest(BaseModel):
     phone: str = Field(default="0900-000-000", max_length=32)
 
 
-class RegisterRequest(BaseModel):
-    """Đăng ký tài khoản Bệnh nhân mới (tự bỏ qua trường thừa để bảo vệ vai trò PATIENT)."""
+class ChangePasswordRequest(BaseModel):
+    """Đổi mật khẩu tài khoản hiện tại (bỏ qua trường thừa)."""
 
     model_config = ConfigDict(extra="ignore")
 
-    full_name: str = Field(min_length=2, max_length=120)
-    email: str = Field(min_length=5, max_length=160)
-    password: str = Field(min_length=6, max_length=128)
-    phone: str = Field(default="0900-000-000", max_length=32)
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class UserSummary(BaseModel):
@@ -83,6 +81,18 @@ class MedicalRecordOut(BaseModel):
     mass_assigned_fields: list[str] = Field(default_factory=list)
 
 
+class RecordCreateRequest(BaseModel):
+    """Tạo hồ sơ bệnh án mới (chỉ dành cho Bác sĩ / Quản trị viên)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    patient_id: int
+    icd10_code: str = Field(min_length=2, max_length=20)
+    diagnosis: str = Field(min_length=3, max_length=255)
+    clinical_notes: str = Field(min_length=3, max_length=4000)
+    vitals_summary: str = Field(default="HA 120/80 mmHg | Mạch 72 l/p | SpO2 99%", max_length=255)
+
+
 class RecordPatchRequest(BaseModel):
     """Cho phép trường bổ sung (extra='allow') để mô phỏng và phát hiện BOPLA/Mass Assignment thật."""
 
@@ -116,7 +126,10 @@ class PrescriptionOut(BaseModel):
 
     id: int
     patient_id: int
+    patient_code: str | None = None
+    patient_name: str | None = None
     doctor_user_id: int
+    doctor_name: str | None = None
     medication_name: str
     dosage: str
     instructions: str

@@ -39,6 +39,8 @@ class GatewaySettings:
     soc_admin_api_key: str = ""
     login_max_failures_60s: int = 5
     login_lockout_seconds: int = 60
+    register_max_per_window: int = 5
+    register_window_seconds: int = 600
     alert_webhook_url: str = ""
     alert_webhook_min_risk: float = 90.0
     max_request_body_bytes: int = 1_048_576
@@ -100,6 +102,8 @@ def get_gateway_settings() -> GatewaySettings:
         soc_admin_api_key=soc_admin_key,
         login_max_failures_60s=int(os.getenv("LOGIN_MAX_FAILURES_60S", "5")),
         login_lockout_seconds=int(os.getenv("LOGIN_LOCKOUT_SECONDS", "60")),
+        register_max_per_window=int(os.getenv("REGISTER_MAX_PER_WINDOW", "5")),
+        register_window_seconds=int(os.getenv("REGISTER_WINDOW_SECONDS", "600")),
         alert_webhook_url=os.getenv("ALERT_WEBHOOK_URL", "").strip(),
         alert_webhook_min_risk=float(os.getenv("ALERT_WEBHOOK_MIN_RISK", "90")),
         max_request_body_bytes=int(os.getenv("MAX_REQUEST_BODY_BYTES", "1048576")),

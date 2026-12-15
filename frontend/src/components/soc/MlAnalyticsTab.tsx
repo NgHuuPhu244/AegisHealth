@@ -56,11 +56,11 @@ export default function MlAnalyticsTab({ gatewayUrl, socAuth, onModelReloaded }:
     setLoading(true);
     try {
       const [an, met, abl, bench, fb] = await Promise.all([
-        fetchGatewayAnalytics(gatewayUrl, 500),
-        fetchMlMetrics(gatewayUrl),
-        fetchAblationStudy(gatewayUrl),
-        fetchBenchmark(gatewayUrl),
-        fetchFeedbackSummary(gatewayUrl),
+        fetchGatewayAnalytics(gatewayUrl, 500, socAuth),
+        fetchMlMetrics(gatewayUrl, socAuth),
+        fetchAblationStudy(gatewayUrl, socAuth),
+        fetchBenchmark(gatewayUrl, socAuth),
+        fetchFeedbackSummary(gatewayUrl, socAuth),
       ]);
       setAnalytics(an);
       setMetrics(met);
@@ -76,7 +76,7 @@ export default function MlAnalyticsTab({ gatewayUrl, socAuth, onModelReloaded }:
     } finally {
       setLoading(false);
     }
-  }, [gatewayUrl, pushToast]);
+  }, [gatewayUrl, socAuth, pushToast]);
 
   useEffect(() => {
     void loadAll();
@@ -336,7 +336,7 @@ export default function MlAnalyticsTab({ gatewayUrl, socAuth, onModelReloaded }:
                 </div>
                 <div className="bg-white p-2 aspect-[16/10] flex items-center justify-center">
                   <img
-                    src={getMlChartUrl(gatewayUrl, name)}
+                    src={getMlChartUrl(gatewayUrl, name, socAuth)}
                     alt={CHART_TITLES[name] || name}
                     width={640}
                     height={400}
@@ -384,7 +384,7 @@ export default function MlAnalyticsTab({ gatewayUrl, socAuth, onModelReloaded }:
               </div>
               <div className="bg-white p-4">
                 <img
-                  src={getMlChartUrl(gatewayUrl, zoomChart)}
+                  src={getMlChartUrl(gatewayUrl, zoomChart, socAuth)}
                   alt={CHART_TITLES[zoomChart] || zoomChart}
                   className="w-full max-h-[75dvh] object-contain mx-auto"
                 />

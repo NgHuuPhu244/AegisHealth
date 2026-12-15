@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from ..deps import get_current_user, get_db
@@ -21,6 +21,7 @@ from ..schemas import (
     PatientOut,
     PrescriptionCreate,
     PrescriptionOut,
+    RecordCreateRequest,
     RecordPatchRequest,
 )
 
@@ -125,6 +126,58 @@ def list_records(
     return [_serialize_record(r) for r in records]
 
 
+@router.post("/records", response_model=MedicalRecordOut, status_code=status.HTTP_201_CREATED)
+def create_record(
+    payload: RecordCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Bác sĩ / Quản trị viên tạo hồ sơ bệnh án mới cho bệnh nhân."""
+    lab_cfg = _get_lab_config(db)
+    if current_user.role not in {"DOCTOR", "ADMIN"} and not lab_cfg.vuln_bfla_endpoints:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ Bác sĩ hoặc Quản trị viên mới có quyền tạo hồ sơ bệnh án mới.",
+        )
+
+    patient = db.get(Patient, payload.patient_id)
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bệnh nhân.")
+
+    record = MedicalRecord(
+        patient_id=patient.id,
+        department_id=patient.department_id,
+        assigned_doctor_id=current_user.id if current_user.role == "DOCTOR" else None,
+        icd10_code=payload.icd10_code.strip().upper(),
+        diagnosis=payload.diagnosis.strip(),
+        clinical_notes=payload.clinical_notes.strip(),
+        vitals_summary=payload.vitals_summary.strip(),
+        sensitivity_level="NORMAL",
+        status="ACTIVE",
+    )
+    db.add(record)
+
+    if current_user.role == "DOCTOR":
+        existing_assign = db.scalar(
+            select(DoctorPatientAssignment).where(
+                DoctorPatientAssignment.doctor_user_id == current_user.id,
+                DoctorPatientAssignment.patient_id == patient.id,
+            )
+        )
+        if existing_assign is None:
+            db.add(DoctorPatientAssignment(doctor_user_id=current_user.id, patient_id=patient.id))
+
+    db.commit()
+    db.refresh(record)
+    full_record = db.scalar(
+        select(MedicalRecord)
+        .options(joinedload(MedicalRecord.patient), joinedload(MedicalRecord.department))
+        .where(MedicalRecord.id == record.id)
+    )
+    assert full_record is not None
+    return _serialize_record(full_record)
+
+
 @router.get("/records/{record_id}", response_model=MedicalRecordOut)
 def get_record(
     record_id: int,
@@ -215,6 +268,67 @@ def update_record(
     return _serialize_record(record, mass_assigned=applied_sensitive)
 
 
+@router.get("/lab-results", response_model=list[LabResultOut])
+def list_lab_results(
+    patient_id: int | None = Query(default=None, ge=1),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Danh sách kết quả xét nghiệm theo phạm vi phân quyền thực tế."""
+    lab_cfg = _get_lab_config(db)
+    stmt = select(LabResult).order_by(desc(LabResult.collected_at), desc(LabResult.id))
+
+    if patient_id is not None:
+        if not lab_cfg.vuln_bola_records:
+            if current_user.role == "PATIENT":
+                own_patient = _get_patient_for_user(db, current_user.id)
+                if own_patient is None or patient_id != own_patient.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Bạn chỉ được phép xem kết quả xét nghiệm của chính mình.",
+                    )
+            elif current_user.role == "NURSE":
+                target_pt = db.get(Patient, patient_id)
+                if target_pt is not None and current_user.department_id != target_pt.department_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Điều dưỡng chỉ được xem kết quả xét nghiệm thuộc khoa công tác.",
+                    )
+        stmt = stmt.where(LabResult.patient_id == patient_id)
+    else:
+        if current_user.role == "PATIENT":
+            own_patient = _get_patient_for_user(db, current_user.id)
+            if own_patient is None:
+                return []
+            stmt = stmt.where(LabResult.patient_id == own_patient.id)
+        elif current_user.role == "NURSE" and current_user.department_id is not None:
+            stmt = stmt.where(LabResult.department_id == current_user.department_id)
+        elif current_user.role == "DOCTOR":
+            assigned_ids = db.scalars(
+                select(DoctorPatientAssignment.patient_id).where(
+                    DoctorPatientAssignment.doctor_user_id == current_user.id
+                )
+            ).all()
+            if not assigned_ids:
+                return []
+            stmt = stmt.where(LabResult.patient_id.in_(assigned_ids))
+
+    labs = db.scalars(stmt).all()
+    return [
+        LabResultOut(
+            id=lab.id,
+            patient_id=lab.patient_id,
+            department_id=lab.department_id,
+            test_name=lab.test_name,
+            result_value=lab.result_value,
+            reference_range=lab.reference_range,
+            interpretation=lab.interpretation,
+            collected_at=lab.collected_at,
+        )
+        for lab in labs
+    ]
+
+
 @router.get("/lab-results/{result_id}", response_model=LabResultOut)
 def get_lab_result(
     result_id: int,
@@ -226,10 +340,19 @@ def get_lab_result(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy kết quả xét nghiệm.")
 
     lab_cfg = _get_lab_config(db)
-    if not lab_cfg.vuln_bola_records and current_user.role == "PATIENT":
-        own_patient = _get_patient_for_user(db, current_user.id)
-        if own_patient is None or lab.patient_id != own_patient.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Không có quyền xem kết quả xét nghiệm này.")
+    if not lab_cfg.vuln_bola_records:
+        if current_user.role == "PATIENT":
+            own_patient = _get_patient_for_user(db, current_user.id)
+            if own_patient is None or lab.patient_id != own_patient.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN, detail="Không có quyền xem kết quả xét nghiệm này."
+                )
+        elif current_user.role == "NURSE":
+            if current_user.department_id != lab.department_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Điều dưỡng chỉ được xem kết quả xét nghiệm thuộc khoa công tác.",
+                )
 
     return LabResultOut(
         id=lab.id,
@@ -241,6 +364,83 @@ def get_lab_result(
         interpretation=lab.interpretation,
         collected_at=lab.collected_at,
     )
+
+
+def _serialize_prescription(db: Session, rx: Prescription) -> PrescriptionOut:
+    pt = db.get(Patient, rx.patient_id)
+    doc = db.get(User, rx.doctor_user_id)
+    return PrescriptionOut(
+        id=rx.id,
+        patient_id=rx.patient_id,
+        patient_code=pt.patient_code if pt else None,
+        patient_name=pt.full_name if pt else None,
+        doctor_user_id=rx.doctor_user_id,
+        doctor_name=doc.full_name if doc else None,
+        medication_name=rx.medication_name,
+        dosage=rx.dosage,
+        instructions=rx.instructions,
+        created_at=rx.created_at,
+    )
+
+
+@router.get("/prescriptions", response_model=list[PrescriptionOut])
+def list_prescriptions(
+    patient_id: int | None = Query(default=None, ge=1),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Danh sách đơn thuốc lưu trong cơ sở dữ liệu theo phạm vi phân quyền."""
+    lab_cfg = _get_lab_config(db)
+    stmt = select(Prescription).order_by(desc(Prescription.created_at), desc(Prescription.id))
+
+    if patient_id is not None:
+        if not lab_cfg.vuln_bola_records:
+            if current_user.role == "PATIENT":
+                own_patient = _get_patient_for_user(db, current_user.id)
+                if own_patient is None or patient_id != own_patient.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Bạn chỉ được phép xem đơn thuốc của chính mình.",
+                    )
+            elif current_user.role == "NURSE":
+                target_pt = db.get(Patient, patient_id)
+                if target_pt is not None and current_user.department_id != target_pt.department_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Điều dưỡng chỉ được xem đơn thuốc bệnh nhân thuộc khoa công tác.",
+                    )
+        stmt = stmt.where(Prescription.patient_id == patient_id)
+    else:
+        if current_user.role == "PATIENT":
+            own_patient = _get_patient_for_user(db, current_user.id)
+            if own_patient is None:
+                return []
+            stmt = stmt.where(Prescription.patient_id == own_patient.id)
+        elif current_user.role == "NURSE" and current_user.department_id is not None:
+            dept_patient_ids = db.scalars(
+                select(Patient.id).where(Patient.department_id == current_user.department_id)
+            ).all()
+            if not dept_patient_ids:
+                return []
+            stmt = stmt.where(Prescription.patient_id.in_(dept_patient_ids))
+        elif current_user.role == "DOCTOR":
+            assigned_ids = db.scalars(
+                select(DoctorPatientAssignment.patient_id).where(
+                    DoctorPatientAssignment.doctor_user_id == current_user.id
+                )
+            ).all()
+            if assigned_ids:
+                stmt = stmt.where(
+                    or_(
+                        Prescription.patient_id.in_(assigned_ids),
+                        Prescription.doctor_user_id == current_user.id,
+                    )
+                )
+            else:
+                stmt = stmt.where(Prescription.doctor_user_id == current_user.id)
+
+    rows = db.scalars(stmt).all()
+    return [_serialize_prescription(db, rx) for rx in rows]
 
 
 @router.post("/prescriptions", response_model=PrescriptionOut, status_code=status.HTTP_201_CREATED)
@@ -270,7 +470,7 @@ def create_prescription(
     db.add(rx)
     db.commit()
     db.refresh(rx)
-    return PrescriptionOut.model_validate(rx)
+    return _serialize_prescription(db, rx)
 
 
 @router.get("/admin/export-records", response_model=ExportRecordsOut)

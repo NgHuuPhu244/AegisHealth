@@ -202,6 +202,7 @@ class SlidingWindowTracker:
         is_admin_or_privileged_endpoint = int(
             path.startswith("/api/v1/admin/")
             or (path == "/api/v1/prescriptions" and method_upper == "POST")
+            or (path == "/api/v1/records" and method_upper == "POST")
             or (path.startswith("/api/v1/records/") and method_upper in {"PATCH", "PUT", "DELETE"})
         )
 
@@ -210,6 +211,8 @@ class SlidingWindowTracker:
         if path.startswith("/api/v1/admin/") and role != "ADMIN":
             role_endpoint_mismatch = 1
         elif path == "/api/v1/prescriptions" and method_upper == "POST" and role not in {"DOCTOR", "ADMIN"}:
+            role_endpoint_mismatch = 1
+        elif path == "/api/v1/records" and method_upper == "POST" and role not in {"DOCTOR", "ADMIN"}:
             role_endpoint_mismatch = 1
         elif path.startswith("/api/v1/records/") and method_upper in {"PATCH", "PUT", "DELETE"} and role == "PATIENT":
             role_endpoint_mismatch = 1
