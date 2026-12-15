@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  CaretDown,
   Check,
   CheckCircle,
   Clock,
@@ -9,24 +8,18 @@ import {
   FileText,
   Flask,
   Heartbeat,
-  Key,
   MagnifyingGlass,
   PencilSimple,
   Pill,
-  ShieldWarning,
-  SignIn,
-  Stethoscope,
   Users,
   X,
 } from "@phosphor-icons/react";
 import {
-  ApiRequestError,
   createPrescriptionApi,
   exportAdminRecordsApi,
   fetchLabResultApi,
   fetchPatientsApi,
   fetchRecordsApi,
-  loginApi,
   patchRecordApi,
 } from "../lib/api";
 import { parseVitalsSummary } from "../lib/socLabels";
@@ -38,7 +31,7 @@ import type {
   PrescriptionItem,
   UserSummary,
 } from "../types";
-import { BrandWordmark } from "./ui/BrandWordmark";
+import { NeumorphicAuthCard } from "./auth/NeumorphicAuthCard";
 import { useToast } from "./ui/ToastProvider";
 
 export type EhrSubView = "records" | "patients";
@@ -52,14 +45,6 @@ interface Props {
   onAuthSuccess: (token: string, user: UserSummary) => void;
 }
 
-const REFERENCE_ACCOUNTS = [
-  { email: "bs.minh@aegishealth.vn", label: "BS. Trần Quang Minh", role: "DOCTOR", dept: "Khoa Tim mạch" },
-  { email: "bs.hung@aegishealth.vn", label: "BS. Lê Văn Hùng", role: "DOCTOR", dept: "Khoa Nhi" },
-  { email: "dd.hoa@aegishealth.vn", label: "ĐD. Võ Thị Hoa", role: "NURSE", dept: "Khoa Tim mạch" },
-  { email: "bn.an@aegishealth.vn", label: "Nguyễn Văn An", role: "PATIENT", dept: "Bệnh nhân #1" },
-  { email: "admin@aegishealth.vn", label: "Quản trị Hệ thống", role: "ADMIN", dept: "Quản trị & SOC" },
-];
-
 export function EhrWorkspace({
   gatewayUrl,
   token,
@@ -69,14 +54,6 @@ export function EhrWorkspace({
   onAuthSuccess,
 }: Props) {
   const { pushToast } = useToast();
-
-  // Trạng thái đăng nhập
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [lockoutSeconds, setLockoutSeconds] = useState(0);
-  const [loadingAuth, setLoadingAuth] = useState(false);
-  const [showAccounts, setShowAccounts] = useState(false);
 
   // Dữ liệu lâm sàng
   const [records, setRecords] = useState<MedicalRecord[]>([]);
@@ -114,14 +91,6 @@ export function EhrWorkspace({
   const [exporting, setExporting] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (lockoutSeconds <= 0) return;
-    const timer = window.setInterval(() => {
-      setLockoutSeconds((s) => (s > 1 ? s - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [lockoutSeconds]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -232,32 +201,6 @@ export function EhrWorkspace({
     setLabResult(null);
     setLabError(null);
   }, [selectedRecordId]);
-
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
-    if (lockoutSeconds > 0) return;
-    setLoadingAuth(true);
-    setAuthError(null);
-    try {
-      const data = await loginApi(gatewayUrl, email.trim(), password);
-      onAuthSuccess(data.access_token, data.user);
-      pushToast({
-        tone: "success",
-        title: `Xin chào ${data.user.full_name}`,
-        description: `Phiên ${data.user.role} đã xác thực qua AI Security Gateway.`,
-      });
-    } catch (err: unknown) {
-      if (err instanceof ApiRequestError && err.status === 429) {
-        const waitSec = err.retryAfterSeconds ?? 60;
-        setLockoutSeconds(waitSec);
-        setAuthError(err.message);
-      } else {
-        setAuthError(err instanceof Error ? err.message : "Đăng nhập thất bại.");
-      }
-    } finally {
-      setLoadingAuth(false);
-    }
-  }
 
   function startEditRecord() {
     if (!selectedRecord) return;
@@ -377,181 +320,9 @@ export function EhrWorkspace({
     URL.revokeObjectURL(url);
   }
 
-  // MÀN HÌNH ĐĂNG NHẬP SẠCH KÈM MẢNG THƯƠNG HIỆU HALFTONE aegishealth✦
+  // MÀN HÌNH ĐĂNG NHẬP & ĐĂNG KÝ TRƯỢT NGANG NEUMORPHIC
   if (!token || !user) {
-    return (
-      <div className="max-w-3xl mx-auto py-6 sm:py-10">
-        <div className="surface-card rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12">
-          {/* Cột trái: Mảng thương hiệu chấm sáng halftone */}
-          <div className="md:col-span-5 halftone-brand-panel p-6 sm:p-8 flex flex-col justify-between min-h-[210px] md:min-h-[430px] border-b md:border-b-0 md:border-r border-slate-800/80">
-            <div className="relative z-10 text-[10px] font-mono uppercase tracking-[0.18em] text-slate-300/75">
-              Clinical Portal
-            </div>
-
-            <div className="relative z-10 my-6 md:my-0 space-y-3">
-              <BrandWordmark size="lg" inverted />
-              <p className="text-xs text-slate-300/85 leading-relaxed max-w-[26ch]">
-                Hồ sơ Y tế điện tử tích hợp AI phòng thủ phân quyền API theo thời gian thực.
-              </p>
-            </div>
-
-            <div className="relative z-10 flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-100">
-              <span className="rounded-md bg-slate-950/70 border border-white/15 px-2 py-0.5 backdrop-blur-[2px]">OWASP API Top 10</span>
-              <span className="rounded-md bg-slate-950/70 border border-white/15 px-2 py-0.5 backdrop-blur-[2px]">SHA-256 Audit</span>
-              <span className="rounded-md bg-slate-950/70 border border-white/15 px-2 py-0.5 backdrop-blur-[2px]">ML Ensemble</span>
-            </div>
-          </div>
-
-          {/* Cột phải: Form đăng nhập chuẩn bệnh viện */}
-          <div className="md:col-span-7 p-6 sm:p-7 space-y-5">
-            <div className="flex items-start gap-3">
-              <div className="h-10 w-10 shrink-0 rounded-xl badge-brand flex items-center justify-center">
-                <Stethoscope size={22} weight="duotone" aria-hidden="true" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-[var(--text-primary)] tracking-tight">
-                  Đăng nhập Cổng Hồ sơ Y tế
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-relaxed">
-                  Xác thực JWT thật qua AI Gateway tại{" "}
-                  <code className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-primary)]">
-                    {gatewayUrl}
-                  </code>
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor="ehr-email" className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Email công vụ / bệnh nhân
-                </label>
-                <input
-                  id="ehr-email"
-                  name="email"
-                  type="email"
-                  autoComplete="username"
-                  spellCheck={false}
-                  placeholder="bs.minh@aegishealth.vn…"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                  className="w-full rounded-lg aegis-input px-3 py-2.5 text-sm"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="ehr-password" className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Mật khẩu
-                </label>
-                <input
-                  id="ehr-password"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  placeholder="Nhập mật khẩu…"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="w-full rounded-lg aegis-input px-3 py-2.5 text-sm"
-                />
-              </div>
-
-              {lockoutSeconds > 0 && (
-                <div role="alert" className="rounded-lg badge-warn px-3.5 py-2.5 text-xs flex items-start gap-2.5">
-                  <Clock size={16} weight="bold" className="shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <div className="font-semibold">Tài khoản tạm khóa bảo vệ Brute-Force (HTTP 429)</div>
-                    <div className="mt-0.5 tabular-nums">
-                      Vui lòng chờ <span className="font-mono font-bold">{lockoutSeconds}s</span> trước khi thử lại.
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {authError && lockoutSeconds === 0 && (
-                <div role="alert" className="rounded-lg badge-danger px-3.5 py-2.5 text-xs flex items-start gap-2">
-                  <ShieldWarning size={16} weight="bold" className="shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{authError}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loadingAuth || lockoutSeconds > 0}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--accent-brand)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform disabled:opacity-55 cursor-pointer"
-              >
-                <SignIn size={17} weight="bold" aria-hidden="true" />
-                {loadingAuth
-                  ? "Đang xác thực…"
-                  : lockoutSeconds > 0
-                  ? `Tạm khóa (${lockoutSeconds}s)`
-                  : "Đăng nhập"}
-              </button>
-            </form>
-
-            <div className="border-t border-[var(--border-default)] pt-3">
-              <button
-                type="button"
-                onClick={() => setShowAccounts((v) => !v)}
-                aria-expanded={showAccounts}
-                className="w-full flex items-center justify-between text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Key size={14} weight="duotone" aria-hidden="true" />
-                  Gợi ý tài khoản bệnh viện (môi trường nội bộ)
-                </span>
-                <CaretDown
-                  size={14}
-                  weight="bold"
-                  className={`transition-transform duration-150 ${showAccounts ? "rotate-180" : ""}`}
-                  aria-hidden="true"
-                />
-              </button>
-
-              <AnimatePresence initial={false}>
-                {showAccounts && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: "auto" }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                    className="overflow-hidden"
-                  >
-                    <div className="pt-3 space-y-1.5">
-                      <div className="text-[11px] text-[var(--text-muted)] mb-2">
-                        Mật khẩu chung nội bộ: <code className="font-mono font-semibold">Aegis@123</code>
-                      </div>
-                      {REFERENCE_ACCOUNTS.map((acc) => (
-                        <button
-                          key={acc.email}
-                          type="button"
-                          onClick={() => {
-                            setEmail(acc.email);
-                            setPassword("Aegis@123");
-                          }}
-                          className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3 py-2 text-left hover:border-[var(--accent-brand)] transition-colors cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[var(--text-primary)] truncate">{acc.label}</div>
-                            <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
-                              {acc.email} · {acc.dept}
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md badge-neutral">
-                            {acc.role}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+    return <NeumorphicAuthCard gatewayUrl={gatewayUrl} onAuthSuccess={onAuthSuccess} />;
   }
 
   const canEditRecord = user.role === "DOCTOR" || user.role === "NURSE" || user.role === "ADMIN";

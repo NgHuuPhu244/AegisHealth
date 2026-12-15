@@ -127,3 +127,38 @@ def test_mysql_database_url_override_and_backend_detection():
     )
     assert sqlite_settings.db_backend == "sqlite"
 
+
+def test_patient_self_registration_enforces_patient_role_and_rejects_duplicate():
+    with _make_test_client() as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Phạm Thị Lan Anh",
+                "email": "bn.lananh@aegishealth.vn",
+                "password": "Password@123",
+                "phone": "0912-345-678",
+                "role": "ADMIN",  # Cố leo thang vai trò -> server bắt buộc khóa cứng PATIENT
+            },
+        )
+        assert reg.status_code == 201, reg.text
+        body = reg.json()
+        assert body["user"]["role"] == "PATIENT"
+        assert body["user"]["patient_id"] is not None
+
+        # Bệnh nhân mới xem được ngay hồ sơ khởi tạo của chính mình
+        recs = client.get("/api/v1/records", headers={"Authorization": f"Bearer {body['access_token']}"})
+        assert recs.status_code == 200
+        assert len(recs.json()) == 1
+
+        # Đăng ký trùng email -> 409 Conflict
+        dup = client.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Trùng Email",
+                "email": "bn.lananh@aegishealth.vn",
+                "password": "Password@123",
+            },
+        )
+        assert dup.status_code == 409
+
+

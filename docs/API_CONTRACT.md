@@ -28,6 +28,7 @@ Các giá trị `role` hợp lệ: `PATIENT`, `NURSE`, `DOCTOR`, `ADMIN`.
 | Method | Path | Mô tả | Vai trò hợp lệ |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/auth/login` | Đăng nhập email + password, trả `access_token` và thông tin user | Công khai |
+| `POST` | `/api/v1/auth/register` | Tự đăng ký tài khoản bệnh nhân (server luôn khóa cứng `role="PATIENT"`, tạo hồ sơ bệnh nhân & bệnh án khởi tạo, trả `201` + JWT; từ chối email trùng `409`) | Công khai |
 | `GET` | `/api/v1/auth/me` | Trả thông tin người dùng hiện tại + ngữ cảnh khoa/ca trực | Đã đăng nhập |
 | `GET` | `/api/v1/patients` | Danh sách bệnh nhân trong phạm vi quyền (hoặc toàn bộ nếu bật lỗ hổng) | `DOCTOR`, `NURSE`, `ADMIN`, `PATIENT` (chỉ chính mình) |
 | `GET` | `/api/v1/records` | Danh sách bệnh án trong phạm vi quyền | Đã đăng nhập |

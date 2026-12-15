@@ -167,6 +167,18 @@ export async function loginApi(
   return unwrapJson<{ access_token: string; user: UserSummary }>(res, "Đăng nhập thất bại");
 }
 
+export async function registerPatientApi(
+  gatewayUrl: string,
+  payload: { full_name: string; email: string; password: string; phone?: string }
+): Promise<{ access_token: string; user: UserSummary }> {
+  const res = await fetch(`${gatewayUrl}/api/v1/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<{ access_token: string; user: UserSummary }>(res, "Đăng ký tài khoản thất bại");
+}
+
 export async function fetchPatientsApi(gatewayUrl: string, token: string): Promise<PatientItem[]> {
   const res = await fetch(`${gatewayUrl}/api/v1/patients`, {
     headers: { Authorization: `Bearer ${token}` },

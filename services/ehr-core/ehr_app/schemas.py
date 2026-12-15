@@ -11,6 +11,28 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RegisterRequest(BaseModel):
+    """Đăng ký tài khoản Bệnh nhân mới (tự bỏ qua trường thừa để bảo vệ vai trò PATIENT)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=160)
+    password: str = Field(min_length=6, max_length=128)
+    phone: str = Field(default="0900-000-000", max_length=32)
+
+
+class RegisterRequest(BaseModel):
+    """Đăng ký tài khoản Bệnh nhân mới (tự bỏ qua trường thừa để bảo vệ vai trò PATIENT)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=160)
+    password: str = Field(min_length=6, max_length=128)
+    phone: str = Field(default="0900-000-000", max_length=32)
+
+
 class UserSummary(BaseModel):
     id: int
     email: str

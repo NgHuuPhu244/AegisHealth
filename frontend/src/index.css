@@ -36,6 +36,12 @@
   --status-anomaly-text: #9a3412;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-modal: 0 20px 40px rgba(15, 23, 42, 0.16);
+  --neu-bg: #eef2f6;
+  --neu-panel-bg: #f1f5f9;
+  --neu-shadow-dark: #cfd8e3;
+  --neu-shadow-light: #ffffff;
+  --neu-inset-dark: #d1dae5;
+  --neu-inset-light: #ffffff;
 }
 
 [data-theme="dark"] {
@@ -74,6 +80,12 @@
   --status-anomaly-text: #fdba74;
   --shadow-card: 0 1px 2px rgba(2, 6, 23, 0.45);
   --shadow-modal: 0 24px 48px rgba(2, 6, 23, 0.65);
+  --neu-bg: #111827;
+  --neu-panel-bg: #141d2e;
+  --neu-shadow-dark: #060a12;
+  --neu-shadow-light: #1f2b40;
+  --neu-inset-dark: #070b14;
+  --neu-inset-light: #1e293b;
 }
 
 @layer base {
@@ -263,7 +275,115 @@
   background: radial-gradient(circle at 50% 50%, rgba(7, 11, 20, 0.42) 0%, rgba(7, 11, 20, 0.08) 60%, rgba(7, 11, 20, 0.35) 100%);
 }
 
+/* Thẻ đăng nhập / đăng ký trượt ngang phong cách Neumorphic (phối bảng màu AegisHealth Light & Dark) */
+.neu-shell {
+  background-color: var(--neu-bg);
+  box-shadow:
+    12px 12px 26px var(--neu-shadow-dark),
+    -12px -12px 26px var(--neu-shadow-light);
+  border: 1px solid var(--border-default);
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.neu-switch-panel {
+  background-color: var(--neu-panel-bg);
+  box-shadow:
+    6px 0 22px var(--neu-shadow-dark),
+    -6px 0 22px var(--neu-shadow-dark);
+  transition:
+    left 1.05s cubic-bezier(0.65, 0, 0.35, 1),
+    background-color 180ms ease;
+}
+
+.neu-circle {
+  position: absolute;
+  border-radius: 9999px;
+  background-color: var(--neu-panel-bg);
+  box-shadow:
+    inset 8px 8px 14px var(--neu-inset-dark),
+    inset -8px -8px 14px var(--neu-inset-light);
+  pointer-events: none;
+  transition: transform 1.05s cubic-bezier(0.65, 0, 0.35, 1), background-color 180ms ease;
+}
+
+.neu-input {
+  background-color: var(--neu-bg);
+  color: var(--text-primary);
+  box-shadow:
+    inset 3px 3px 7px var(--neu-inset-dark),
+    inset -3px -3px 7px var(--neu-inset-light);
+  border: 1px solid transparent;
+  transition: box-shadow 160ms ease, border-color 160ms ease, background-color 180ms ease;
+}
+
+.neu-input::placeholder {
+  color: var(--text-muted);
+}
+
+.neu-input:focus {
+  border-color: var(--accent-brand);
+  box-shadow:
+    inset 4px 4px 8px var(--neu-inset-dark),
+    inset -4px -4px 8px var(--neu-inset-light),
+    0 0 0 2px var(--accent-brand-soft);
+}
+
+.neu-pill-btn {
+  background-color: var(--accent-brand);
+  color: #ffffff;
+  box-shadow:
+    6px 6px 14px var(--neu-shadow-dark),
+    -5px -5px 12px var(--neu-shadow-light);
+  transition: background-color 160ms ease, transform 120ms ease, box-shadow 160ms ease;
+}
+
+.neu-pill-btn:hover:not(:disabled) {
+  background-color: var(--accent-brand-hover);
+}
+
+.neu-pill-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  box-shadow:
+    inset 3px 3px 8px rgba(0, 0, 0, 0.22),
+    2px 2px 6px var(--neu-shadow-dark);
+}
+
+.neu-icon-pill {
+  background-color: var(--neu-bg);
+  color: var(--text-secondary);
+  box-shadow:
+    4px 4px 9px var(--neu-shadow-dark),
+    -4px -4px 9px var(--neu-shadow-light);
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.neu-icon-pill:hover {
+  color: var(--accent-brand-text);
+  transform: translateY(-1px);
+}
+
+@keyframes neu-stretch {
+  0%,
+  100% {
+    width: 40%;
+  }
+  45% {
+    width: 48%;
+  }
+}
+
+.neu-is-gx {
+  animation: neu-stretch 1.05s cubic-bezier(0.65, 0, 0.35, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .neu-switch-panel,
+  .neu-circle {
+    transition-duration: 0.01ms !important;
+  }
+  .neu-is-gx {
+    animation: none !important;
+  }
   .row-flash-danger,
   .row-flash-warn,
   .row-flash-safe {
