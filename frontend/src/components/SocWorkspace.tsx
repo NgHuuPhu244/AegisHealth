@@ -2,15 +2,14 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowClockwise,
-  ChartBar,
   CheckCircle,
-  ClipboardText,
   Fingerprint,
   Key,
   Lock,
   Pulse,
   ShieldCheck,
-  Users,
+  ShieldWarning,
+  SlidersHorizontal,
   WarningOctagon,
   X,
 } from "@phosphor-icons/react";
@@ -49,6 +48,7 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { useToast } from "./ui/ToastProvider";
 import { ActiveSessionsTab } from "./soc/ActiveSessionsTab";
 import { LiveFeedTab } from "./soc/LiveFeedTab";
+import { PolicyDrawer } from "./soc/PolicyDrawer";
 
 const MlAnalyticsTab = lazy(() => import("./soc/MlAnalyticsTab"));
 const ReportsAuditTab = lazy(() => import("./soc/ReportsAuditTab"));
@@ -76,7 +76,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
   const [stats, setStats] = useState<SocStats | null>(null);
   const [events, setEvents] = useState<SecurityEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
-  const [filters, setFilters] = useState<EventFilterParams>({ limit: 100 });
+  const [filters, setFilters] = useState<EventFilterParams>({ limit: 300 });
   const [loadingEvents, setLoadingEvents] = useState(true);
 
   const [revokedTokens, setRevokedTokens] = useState<RevokedTokenItem[]>([]);
@@ -91,15 +91,16 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
   const [freshEventIds, setFreshEventIds] = useState<Set<number>>(() => new Set());
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // SOC Admin Key popover (khi bật SOC_AUTH_REQUIRED=true)
+  // SOC Admin Key popover & Policy Drawer
   const [socAdminKey, setSocAdminKey] = useState<string>(() => loadSocAdminKey());
   const [adminKeyPopover, setAdminKeyPopover] = useState(false);
   const [draftAdminKey, setDraftAdminKey] = useState(socAdminKey);
+  const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
 
   // Hộp xác nhận thao tác nhạy cảm
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const [switchingMode, setSwitchingMode] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const statsThrottleRef = useRef<number | null>(null);
@@ -121,6 +122,37 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     }),
     [socAdminKey, adminBearerToken]
   );
+
+  // Đánh giá trạng thái nguy cơ thực tế trong 5 phút gần nhất
+  const livePosture = useMemo(() => {
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    let recentAlerts = 0;
+    let recentCritical = 0;
+    for (const ev of events) {
+      const ts = Date.parse(ev.timestamp);
+      if (!Number.isFinite(ts) || ts < cutoff) continue;
+      if (ev.predicted_class !== "NORMAL") {
+        recentAlerts += 1;
+        if (ev.risk_score >= 85) recentCritical += 1;
+      }
+    }
+    if (recentCritical > 0 || recentAlerts >= 3) {
+      return {
+        tone: "danger" as const,
+        label: `Đang phát hiện tấn công · ${recentAlerts} sự cố / 5p`,
+      };
+    }
+    if (recentAlerts > 0) {
+      return {
+        tone: "warn" as const,
+        label: `Có hoạt động bất thường · ${recentAlerts} cảnh báo / 5p`,
+      };
+    }
+    return {
+      tone: "safe" as const,
+      label: "Hệ thống ổn định (5p qua)",
+    };
+  }, [events]);
 
   const scheduleStatsRefresh = useCallback(() => {
     if (statsThrottleRef.current !== null) return;
@@ -167,10 +199,12 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         setBlockedIps(ips);
         setActiveSessions(sess);
         setAuditStatus(audit);
+        // Ưu tiên chọn sự cố bất thường gần nhất thay vì chọn sự kiện NORMAL vô hại
+        const firstAlert = evs.find((item) => item.predicted_class !== "NORMAL");
         setSelectedEvent((prev) =>
           prev && evs.some((item) => item.id === prev.id)
-            ? evs.find((item) => item.id === prev.id) ?? evs[0] ?? null
-            : evs[0] ?? null
+            ? evs.find((item) => item.id === prev.id) ?? firstAlert ?? evs[0] ?? null
+            : firstAlert ?? evs[0] ?? null
         );
       } catch (err: unknown) {
         setLoadError(err instanceof Error ? err.message : "Không thể kết nối tới AI Security Gateway.");
@@ -208,7 +242,6 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
           if (payload.type !== "security_event" || !payload.event) return;
           const ev = payload.event;
 
-          // Cập nhật KPI tức thì (optimistic) + hẹn đồng bộ thật sau 800ms
           setStats((prev) => {
             if (!prev) return prev;
             const isAlert = ev.predicted_class !== "NORMAL";
@@ -228,17 +261,16 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
             fetchRevokedTokens(gatewayUrl).then(setRevokedTokens).catch(() => {});
           }
 
-          // Nếu người dùng đang lọc cứng thì giữ kết quả lọc; nếu đang tạm dừng thì đưa vào bộ đệm
           const f = filtersRef.current;
-          const hasFilter = Boolean(f.predicted_class || f.decision || f.search || f.min_risk);
-          if (hasFilter) return;
+          const hasServerFilter = Boolean(f.predicted_class || f.decision || f.search || f.min_risk);
+          if (hasServerFilter) return;
 
           if (streamPausedRef.current) {
-            setPausedBuffer((buf) => [ev, ...buf].slice(0, 80));
+            setPausedBuffer((buf) => [ev, ...buf].slice(0, 100));
             return;
           }
 
-          setEvents((prev) => [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 120));
+          setEvents((prev) => [ev, ...prev.filter((item) => item.id !== ev.id)].slice(0, 300));
           setSelectedEvent((prev) => prev ?? ev);
           setFreshEventIds((prev) => {
             const next = new Set(prev);
@@ -271,7 +303,6 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     };
   }, [gatewayUrl, scheduleStatsRefresh]);
 
-  // Tự cập nhật Active Sessions mỗi 4s khi đang đứng ở tab `sessions`
   useEffect(() => {
     if (activeTab !== "sessions") return;
     fetchActiveSessions(gatewayUrl).then(setActiveSessions).catch(() => {});
@@ -286,7 +317,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
       if (pausedBuffer.length > 0) {
         setEvents((prev) => {
           const seen = new Set(pausedBuffer.map((e) => e.id));
-          return [...pausedBuffer, ...prev.filter((e) => !seen.has(e.id))].slice(0, 120);
+          return [...pausedBuffer, ...prev.filter((e) => !seen.has(e.id))].slice(0, 300);
         });
         setPausedBuffer([]);
       }
@@ -297,12 +328,14 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
   }
 
   async function handleApplyFilters(next: EventFilterParams) {
-    setFilters(next);
+    const normalized = { ...next, limit: next.limit ?? 300 };
+    setFilters(normalized);
     setLoadingEvents(true);
     try {
-      const evs = await fetchGatewayEvents(gatewayUrl, next);
+      const evs = await fetchGatewayEvents(gatewayUrl, normalized);
       setEvents(evs);
-      setSelectedEvent(evs[0] ?? null);
+      const firstAlert = evs.find((e) => e.predicted_class !== "NORMAL");
+      setSelectedEvent(firstAlert ?? evs[0] ?? null);
     } catch (err: unknown) {
       pushToast({
         tone: "error",
@@ -314,29 +347,25 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     }
   }
 
-  async function handleSwitchMode(mode: "MONITOR" | "ENFORCE") {
-    if (policy?.mode === mode || switchingMode) return;
-    setSwitchingMode(true);
+  async function handleUpdatePolicy(patch: Partial<GatewayPolicy>) {
+    setSavingPolicy(true);
     try {
-      const updated = await updateGatewayPolicy(gatewayUrl, { mode }, socAuth);
+      const updated = await updateGatewayPolicy(gatewayUrl, patch, socAuth);
       setPolicy(updated);
       fetchGatewayHealth(gatewayUrl).then(setHealth).catch(() => {});
       pushToast({
-        tone: mode === "ENFORCE" ? "success" : "warning",
-        title: mode === "ENFORCE" ? "Đã bật chế độ ACTIVE DEFENSE (ENFORCE)" : "Đã chuyển sang chế độ MONITOR",
-        description:
-          mode === "ENFORCE"
-            ? "AI Gateway đang chặn inline & tự động thu hồi JWT nguy hiểm."
-            : "AI Gateway chỉ ghi nhận cảnh báo mà chưa chặn request.",
+        tone: updated.mode === "ENFORCE" ? "success" : "warning",
+        title: `Đã áp dụng chính sách (${updated.mode})`,
+        description: `Ngưỡng Cảnh báo ${updated.alert_threshold} · Chặn ${updated.block_threshold} · Thu hồi JWT ${updated.auto_revoke_threshold}`,
       });
     } catch (err: unknown) {
       pushToast({
         tone: "error",
-        title: "Không đổi được chế độ phòng thủ",
+        title: "Không cập nhật được chính sách phòng thủ",
         description: err instanceof Error ? err.message : "Cần X-SOC-Admin-Key hoặc ADMIN JWT.",
       });
     } finally {
-      setSwitchingMode(false);
+      setSavingPolicy(false);
     }
   }
 
@@ -368,8 +397,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
   async function handleManualBlockIp(ip: string, reason: string) {
     try {
       await blockIpApi(gatewayUrl, { client_ip: ip, reason }, socAuth);
-      const list = await fetchBlockedIps(gatewayUrl);
-      setBlockedIps(list);
+      setBlockedIps(await fetchBlockedIps(gatewayUrl));
       fetchGatewayStats(gatewayUrl).then(setStats).catch(() => {});
       pushToast({
         tone: "warning",
@@ -482,64 +510,60 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
     : null;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {loadError && (
-        <div role="alert" className="rounded-xl badge-danger px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div role="alert" className="rounded-xl badge-danger px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
           <span>
             Không thể kết nối tới AI Security Gateway tại <code className="font-mono font-semibold">{gatewayUrl}</code> ({loadError}).
           </span>
           <button
             type="button"
             onClick={() => void loadSnapshot()}
-            className="rounded-lg bg-[var(--status-danger)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            className="rounded-lg bg-[var(--status-danger)] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
           >
             Thử lại
           </button>
         </div>
       )}
 
-      {/* Thanh trạng thái Điều hành (Top Operations Strip) */}
-      <div className="surface-card rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-          <div className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+      {/* 1 thanh điều hành hợp nhất gọn gàng (Trạng thái nguy cơ + Hạ tầng + Chính sách) */}
+      <div className="surface-card rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Live Threat Posture 5 phút gần nhất */}
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+              livePosture.tone === "danger"
+                ? "badge-danger"
+                : livePosture.tone === "warn"
+                ? "badge-warn"
+                : "badge-safe"
+            }`}
+          >
+            {livePosture.tone === "safe" ? (
+              <CheckCircle size={13} weight="bold" aria-hidden="true" />
+            ) : (
+              <ShieldWarning size={13} weight="bold" aria-hidden="true" />
+            )}
+            {livePosture.label}
+          </span>
+
+          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)]">
             <span
-              className="h-2.5 w-2.5 rounded-full"
+              className="h-2 w-2 rounded-full"
               style={{ backgroundColor: wsConnected ? "var(--status-safe)" : "var(--status-warn)" }}
             />
-            WS: <span className="font-mono font-semibold">{wsConnected ? "LIVE" : "RECONNECTING"}</span>
-          </div>
-
-          <div className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-            <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{
-                backgroundColor: health?.ehr_reachable ? "var(--status-safe)" : "var(--status-danger)",
-              }}
-            />
-            EHR:{" "}
-            <span className="font-mono font-semibold">
-              {health?.ehr_reachable ? "CONNECTED" : "OFFLINE"}
-            </span>
-          </div>
-
-          <div className="text-[var(--text-secondary)]">
-            DB:{" "}
-            <code className="font-mono font-semibold uppercase text-[var(--accent-brand-text)]">
+            WS {wsConnected ? "LIVE" : "…"} · EHR {health?.ehr_reachable ? "OK" : "OFF"} ·{" "}
+            <span className="font-mono uppercase text-[var(--accent-brand-text)] font-semibold">
               {health?.database_backend || "?"}
-            </code>
-          </div>
+            </span>
+          </span>
 
-          <div className="text-[var(--text-secondary)] hidden sm:block">
-            Engine: <code className="font-mono text-[var(--text-primary)]">{health?.model_engine || "…"}</code>
-          </div>
-
-          {/* Con dấu Toàn vẹn Chuỗi băm SHA-256 */}
           {auditStatus && (
             <button
               type="button"
               onClick={() => onTabChange("reports")}
               title="Bấm để xem chi tiết kiểm chứng chuỗi băm SHA-256"
-              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-mono font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono font-semibold cursor-pointer ${
                 auditStatus.valid ? "badge-safe" : "badge-danger"
               }`}
             >
@@ -548,17 +572,17 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
               ) : (
                 <WarningOctagon size={13} weight="bold" aria-hidden="true" />
               )}
-              {auditStatus.valid ? "SHA-256 VERIFIED" : "TAMPER DETECTED"}
+              {auditStatus.valid ? "SHA-256" : "TAMPER!"}
             </button>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Công tắc Chế độ phòng thủ MONITOR ↔ ENFORCE */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Công tắc MONITOR ↔ ENFORCE */}
           <div
             role="group"
             aria-label="Chế độ phòng thủ AI Gateway"
-            className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-1 border border-[var(--border-default)]"
+            className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-default)]"
           >
             {(["MONITOR", "ENFORCE"] as const).map((m) => {
               const active = policy?.mode === m;
@@ -566,9 +590,9 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
                 <button
                   key={m}
                   type="button"
-                  disabled={switchingMode}
-                  onClick={() => void handleSwitchMode(m)}
-                  className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  disabled={savingPolicy}
+                  onClick={() => void handleUpdatePolicy({ mode: m })}
+                  className={`relative inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
                     active ? "text-white" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -583,17 +607,30 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
                     />
                   )}
                   {m === "MONITOR" ? (
-                    <Pulse size={13} weight="bold" className="relative z-10" aria-hidden="true" />
+                    <Pulse size={12} weight="bold" className="relative z-10" aria-hidden="true" />
                   ) : (
-                    <ShieldCheck size={13} weight="bold" className="relative z-10" aria-hidden="true" />
+                    <ShieldCheck size={12} weight="bold" className="relative z-10" aria-hidden="true" />
                   )}
-                  <span className="relative z-10">{m === "ENFORCE" ? "ENFORCE" : "MONITOR"}</span>
+                  <span className="relative z-10">{m}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Nút cấu hình X-SOC-Admin-Key cho Control Plane */}
+          {/* Nút mở Ngăn kéo chỉnh ngưỡng 50 / 75 / 90 */}
+          <button
+            type="button"
+            onClick={() => setPolicyDrawerOpen(true)}
+            title="Chỉnh ngưỡng Cảnh báo / Chặn / Thu hồi JWT"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-mono font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer tabular-nums"
+          >
+            <SlidersHorizontal size={13} weight="bold" className="text-[var(--accent-brand)]" aria-hidden="true" />
+            <span>
+              {policy ? `${policy.alert_threshold}/${policy.block_threshold}/${policy.auto_revoke_threshold}` : "Ngưỡng"}
+            </span>
+          </button>
+
+          {/* Khóa SOC Auth */}
           <div className="relative">
             <button
               type="button"
@@ -603,7 +640,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
               }}
               aria-label="Cấu hình khóa quản trị SOC"
               title="Nhập X-SOC-Admin-Key khi bật SOC_AUTH_REQUIRED=true"
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${
                 socAdminKey || adminBearerToken
                   ? "badge-brand"
                   : health?.soc_auth_required
@@ -611,14 +648,8 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
                   : "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {socAdminKey || adminBearerToken ? (
-                <Lock size={14} weight="fill" aria-hidden="true" />
-              ) : (
-                <Key size={14} weight="duotone" aria-hidden="true" />
-              )}
-              <span className="hidden md:inline">
-                {socAdminKey ? "Admin Key" : adminBearerToken ? "Admin JWT" : "SOC Auth"}
-              </span>
+              {socAdminKey || adminBearerToken ? <Lock size={13} weight="fill" /> : <Key size={13} weight="duotone" />}
+              <span className="hidden sm:inline">{socAdminKey ? "Key" : adminBearerToken ? "Admin" : "Auth"}</span>
             </button>
 
             <AnimatePresence>
@@ -646,7 +677,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
                   </div>
                   <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                     {health?.soc_auth_required
-                      ? "Gateway đang bật SOC_AUTH_REQUIRED=true. Nhập X-SOC-Admin-Key hoặc đăng nhập tài khoản ADMIN ở Cổng EHR."
+                      ? "Gateway đang bật SOC_AUTH_REQUIRED=true. Nhập X-SOC-Admin-Key hoặc đăng nhập ADMIN."
                       : "Tùy chọn đính kèm X-SOC-Admin-Key (lưu tạm theo phiên trình duyệt)."}
                   </p>
                   <form onSubmit={handleSaveAdminKey} className="space-y-2">
@@ -657,7 +688,7 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
                       placeholder="Nhập X-SOC-Admin-Key…"
                       className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
                     />
-                    <div className="flex justify-end gap-2">
+                    <div className="flex justify-end">
                       <button
                         type="submit"
                         className="rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
@@ -675,83 +706,19 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
             type="button"
             onClick={() => void loadSnapshot()}
             aria-label="Làm mới dữ liệu SOC"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer"
+            title="Làm mới dữ liệu"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
           >
             <ArrowClockwise size={14} aria-hidden="true" />
-            <span className="hidden sm:inline">Làm mới</span>
           </button>
         </div>
       </div>
 
-      {/* 4 Sub-tabs SOC chuyên nghiệp với shared-element layoutId */}
-      <nav
-        aria-label="Phân khu Trung tâm SOC"
-        className="flex items-center gap-1.5 overflow-x-auto pb-1"
-      >
-        {(
-          [
-            { id: "live", label: "Giám sát Thời gian thực", Icon: Pulse, badge: events.length },
-            {
-              id: "sessions",
-              label: "Phiên sống 60s & Cô lập",
-              Icon: Users,
-              badge: (activeSessions?.active_actor_count ?? 0) + blockedIps.length,
-            },
-            { id: "analytics", label: "Phân tích ML & Hiệu năng", Icon: ChartBar },
-            {
-              id: "reports",
-              label: "Báo cáo OWASP & Audit SHA-256",
-              Icon: ClipboardText,
-              alert: auditStatus ? !auditStatus.valid : false,
-            },
-          ] as Array<{
-            id: SocSubTab;
-            label: string;
-            Icon: typeof Pulse;
-            badge?: number;
-            alert?: boolean;
-          }>
-        ).map(({ id, label, Icon, badge, alert }) => {
-          const active = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onTabChange(id)}
-              className={`relative inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                active
-                  ? "text-[var(--accent-brand-text)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId="soc-subtab-pill"
-                  transition={{ type: "spring", stiffness: 440, damping: 34 }}
-                  className="absolute inset-0 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)]"
-                  style={{ boxShadow: "var(--shadow-card)" }}
-                />
-              )}
-              <Icon size={15} weight="duotone" className="relative z-10" aria-hidden="true" />
-              <span className="relative z-10">{label}</span>
-              {typeof badge === "number" && (
-                <span className="relative z-10 text-[10px] font-mono px-1.5 py-0.5 rounded-md badge-neutral tabular-nums">
-                  {badge}
-                </span>
-              )}
-              {alert && (
-                <span className="relative z-10 h-2 w-2 rounded-full bg-[var(--status-danger)]" />
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Nội dung Sub-tab với AnimatePresence + Lazy Suspense */}
+      {/* Nội dung phân khu theo Sidebar */}
       <AnimatePresence mode="wait">
         <motion.div
           key={activeTab}
-          initial={{ opacity: 0, y: 6 }}
+          initial={{ opacity: 0, y: 5 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
@@ -831,6 +798,15 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         </motion.div>
       </AnimatePresence>
 
+      {/* Ngăn kéo chỉnh ngưỡng phòng thủ */}
+      <PolicyDrawer
+        open={policyDrawerOpen}
+        policy={policy}
+        saving={savingPolicy}
+        onClose={() => setPolicyDrawerOpen(false)}
+        onSave={handleUpdatePolicy}
+      />
+
       {/* Hộp xác nhận thao tác nguy hiểm */}
       <ConfirmDialog
         open={pendingConfirm !== null}
@@ -842,14 +818,6 @@ export function SocWorkspace({ gatewayUrl, activeTab, onTabChange, adminBearerTo
         onConfirm={() => void executePendingConfirm()}
         onCancel={() => !confirmBusy && setPendingConfirm(null)}
       />
-
-      {/* Hiển thị nhỏ gọn nếu chưa có sức khỏe kiểm chứng */}
-      {health && !health.ehr_reachable && (
-        <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
-          <CheckCircle size={12} aria-hidden="true" />
-          EHR Core cấu hình tại <code className="font-mono">{health.ehr_core_url}</code>
-        </div>
-      )}
     </div>
   );
 }

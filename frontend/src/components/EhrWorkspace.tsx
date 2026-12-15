@@ -3,10 +3,12 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   CaretDown,
   Check,
+  CheckCircle,
   Clock,
   DownloadSimple,
   FileText,
   Flask,
+  Heartbeat,
   Key,
   MagnifyingGlass,
   PencilSimple,
@@ -14,7 +16,6 @@ import {
   ShieldWarning,
   SignIn,
   Stethoscope,
-  UserCircle,
   Users,
   X,
 } from "@phosphor-icons/react";
@@ -28,19 +29,25 @@ import {
   loginApi,
   patchRecordApi,
 } from "../lib/api";
+import { parseVitalsSummary } from "../lib/socLabels";
 import type {
   ExportRecordsResponse,
   LabResultItem,
   MedicalRecord,
   PatientItem,
+  PrescriptionItem,
   UserSummary,
 } from "../types";
 import { useToast } from "./ui/ToastProvider";
+
+export type EhrSubView = "records" | "patients";
 
 interface Props {
   gatewayUrl: string;
   token: string | null;
   user: UserSummary | null;
+  subView: EhrSubView;
+  onSubViewChange: (next: EhrSubView) => void;
   onAuthSuccess: (token: string, user: UserSummary) => void;
 }
 
@@ -52,7 +59,14 @@ const REFERENCE_ACCOUNTS = [
   { email: "admin@aegishealth.vn", label: "Quản trị Hệ thống", role: "ADMIN", dept: "Quản trị & SOC" },
 ];
 
-export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) {
+export function EhrWorkspace({
+  gatewayUrl,
+  token,
+  user,
+  subView,
+  onSubViewChange,
+  onAuthSuccess,
+}: Props) {
   const { pushToast } = useToast();
 
   // Trạng thái đăng nhập
@@ -64,7 +78,6 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
   const [showAccounts, setShowAccounts] = useState(false);
 
   // Dữ liệu lâm sàng
-  const [subView, setSubView] = useState<"records" | "patients">("records");
   const [records, setRecords] = useState<MedicalRecord[]>([]);
   const [patients, setPatients] = useState<PatientItem[]>([]);
   const [selectedRecordId, setSelectedRecordId] = useState<number | null>(null);
@@ -84,6 +97,9 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
   const [loadingLab, setLoadingLab] = useState(false);
   const [labError, setLabError] = useState<string | null>(null);
 
+  // Đơn thuốc đã kê trong phiên hiện tại (lưu theo patient_id để bác sĩ thấy ngay sau khi kê)
+  const [sessionPrescriptions, setSessionPrescriptions] = useState<PrescriptionItem[]>([]);
+
   // Modal Kê đơn thuốc (POST /api/v1/prescriptions)
   const [rxModalOpen, setRxModalOpen] = useState(false);
   const [rxPatientId, setRxPatientId] = useState<number>(1);
@@ -98,7 +114,6 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Đếm ngược khóa đăng nhập khi bị HTTP 429 RATE_LIMITED từ AI Gateway
   useEffect(() => {
     if (lockoutSeconds <= 0) return;
     const timer = window.setInterval(() => {
@@ -107,7 +122,6 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
     return () => window.clearInterval(timer);
   }, [lockoutSeconds]);
 
-  // Phím tắt `/` nhảy vào ô tìm kiếm bệnh án, `Esc` đóng modal
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
@@ -158,6 +172,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
       setSelectedRecordId(null);
       setLabResult(null);
       setEditingRecord(false);
+      setSessionPrescriptions([]);
       return;
     }
     void loadClinicalData();
@@ -193,7 +208,24 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
     [records, selectedRecordId]
   );
 
-  // Khi chuyển bệnh án -> đóng form sửa cũ và đặt lại panel xét nghiệm
+  const selectedVitals = useMemo(
+    () => (selectedRecord ? parseVitalsSummary(selectedRecord.vitals_summary) : []),
+    [selectedRecord]
+  );
+
+  const selectedPatientRx = useMemo(
+    () =>
+      selectedRecord
+        ? sessionPrescriptions.filter((rx) => rx.patient_id === selectedRecord.patient_id)
+        : [],
+    [selectedRecord, sessionPrescriptions]
+  );
+
+  const restrictedCount = useMemo(
+    () => records.filter((r) => r.sensitivity_level === "RESTRICTED").length,
+    [records]
+  );
+
   useEffect(() => {
     setEditingRecord(false);
     setLabResult(null);
@@ -291,6 +323,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
         dosage: rxDosage.trim(),
         instructions: rxInstructions.trim(),
       });
+      setSessionPrescriptions((prev) => [created, ...prev]);
       setRxModalOpen(false);
       setRxMed("");
       setRxDosage("");
@@ -343,23 +376,21 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
     URL.revokeObjectURL(url);
   }
 
-  // ============================================================
-  // MÀN HÌNH ĐĂNG NHẬP SẠCH CHUẨN BỆNH VIỆN
-  // ============================================================
+  // MÀN HÌNH ĐĂNG NHẬP SẠCH
   if (!token || !user) {
     return (
-      <div className="max-w-md mx-auto py-6 sm:py-10 space-y-4">
+      <div className="max-w-md mx-auto py-8 space-y-4">
         <div className="surface-card rounded-xl p-6 sm:p-7 space-y-5">
           <div className="flex items-start gap-3">
             <div className="h-11 w-11 shrink-0 rounded-xl badge-brand flex items-center justify-center">
               <Stethoscope size={24} weight="duotone" aria-hidden="true" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-[var(--text-primary)] tracking-tight">
+              <h2 className="text-base font-bold text-[var(--text-primary)] tracking-tight">
                 Đăng nhập Cổng Hồ sơ Y tế
-              </h1>
+              </h2>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-relaxed">
-                Mọi yêu cầu xác thực đi qua AI Security Gateway tại{" "}
+                Xác thực JWT thật qua AI Security Gateway tại{" "}
                 <code className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-primary)]">
                   {gatewayUrl}
                 </code>
@@ -404,10 +435,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
             </div>
 
             {lockoutSeconds > 0 && (
-              <div
-                role="alert"
-                className="rounded-lg badge-warn px-3.5 py-2.5 text-xs flex items-start gap-2.5"
-              >
+              <div role="alert" className="rounded-lg badge-warn px-3.5 py-2.5 text-xs flex items-start gap-2.5">
                 <Clock size={16} weight="bold" className="shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <div className="font-semibold">Tài khoản tạm khóa bảo vệ Brute-Force (HTTP 429)</div>
@@ -439,7 +467,6 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
             </button>
           </form>
 
-          {/* Gợi ý tài khoản thu gọn mặc định đóng kín để giữ màn hình sạch như bệnh viện thật */}
           <div className="border-t border-[var(--border-default)] pt-3">
             <button
               type="button"
@@ -483,9 +510,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                         className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3 py-2 text-left hover:border-[var(--accent-brand)] transition-colors cursor-pointer"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                            {acc.label}
-                          </div>
+                          <div className="text-xs font-semibold text-[var(--text-primary)] truncate">{acc.label}</div>
                           <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
                             {acc.email} · {acc.dept}
                           </div>
@@ -509,97 +534,120 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
   const canPrescribe = user.role === "DOCTOR" || user.role === "ADMIN";
   const canAdminExport = user.role === "ADMIN";
 
-  // ============================================================
-  // KHÔNG GIAN LÀM VIỆC LÂM SÀNG THỰC TẾ
-  // ============================================================
+  const nowHour = new Date().getHours();
+  const hasShiftRule = user.role === "DOCTOR" || user.role === "NURSE";
+  const inShift = !hasShiftRule || (nowHour >= user.shift_start_hour && nowHour < user.shift_end_hour);
+
   return (
-    <div className="space-y-5">
-      {/* Thanh thông tin phiên người dùng & hành động theo vai trò */}
-      <div className="surface-card rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="h-10 w-10 shrink-0 rounded-lg badge-brand flex items-center justify-center">
-            <UserCircle size={24} weight="duotone" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                {user.full_name}
-              </span>
-              <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md badge-brand">
-                {user.role}
+    <div className="space-y-4">
+      {/* 3 Thẻ tóm tắt ca trực & nghiệp vụ lâm sàng */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="surface-card rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] text-[var(--text-muted)]">Phạm vi bệnh án</div>
+            <div className="text-lg font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
+              {records.length}{" "}
+              <span className="text-xs font-normal text-[var(--text-secondary)]">
+                hồ sơ · {patients.length} bệnh nhân
               </span>
             </div>
-            <div className="text-xs text-[var(--text-secondary)] mt-0.5 flex flex-wrap items-center gap-x-2">
-              <span className="font-mono">{user.email}</span>
-              <span>·</span>
-              <span>{user.department_name || "Toàn viện"}</span>
-              <span>·</span>
-              <span className="font-mono tabular-nums">
-                Ca trực {String(user.shift_start_hour).padStart(2, "0")}:00–
-                {String(user.shift_end_hour).padStart(2, "0")}:00
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+              {restrictedCount > 0 ? (
+                <span style={{ color: "var(--status-danger)" }} className="font-medium">
+                  {restrictedCount} hồ sơ mức bảo mật RESTRICTED
+                </span>
+              ) : (
+                user.department_name || "Phạm vi toàn viện"
+              )}
+            </div>
+          </div>
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => onSubViewChange("records")}
+              className={`rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                subView === "records" ? "badge-brand" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Bệnh án
+            </button>
+            <button
+              type="button"
+              onClick={() => onSubViewChange("patients")}
+              className={`rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                subView === "patients" ? "badge-brand" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Danh bạ
+            </button>
+          </div>
+        </div>
+
+        <div className="surface-card rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] text-[var(--text-muted)]">Trạng thái ca trực thực tế (ABAC)</div>
+            <div className="mt-1">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                  inShift ? "badge-safe" : "badge-warn"
+                }`}
+              >
+                {inShift ? <CheckCircle size={12} weight="bold" /> : <Clock size={12} weight="bold" />}
+                {hasShiftRule
+                  ? inShift
+                    ? "Đang trong ca trực"
+                    : "Ngoài ca trực (AI giám sát chặt)"
+                  : "Truy cập 24/7 theo vai trò"}
               </span>
+            </div>
+            <div className="text-[11px] font-mono text-[var(--text-muted)] mt-1 tabular-nums">
+              Khung trực {String(user.shift_start_hour).padStart(2, "0")}:00–
+              {String(user.shift_end_hour).padStart(2, "0")}:00 · Hiện tại {String(nowHour).padStart(2, "0")}h
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Chuyển giữa Hồ sơ Bệnh án & Danh bạ Bệnh nhân */}
-          <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-1 border border-[var(--border-default)]">
-            <button
-              type="button"
-              onClick={() => setSubView("records")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
-                subView === "records"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand-text)] border border-[var(--border-default)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <FileText size={14} weight="duotone" aria-hidden="true" />
-              Bệnh án ({records.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubView("patients")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
-                subView === "patients"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand-text)] border border-[var(--border-default)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Users size={14} weight="duotone" aria-hidden="true" />
-              Bệnh nhân ({patients.length})
-            </button>
+        <div className="surface-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] text-[var(--text-muted)]">Thao tác lâm sàng</div>
+            <div className="text-xs font-medium text-[var(--text-secondary)] mt-0.5">
+              {canPrescribe
+                ? "Kê đơn, cập nhật sinh hiệu & xem xét nghiệm"
+                : canEditRecord
+                ? "Cập nhật sinh hiệu & theo dõi diễn tiến"
+                : "Tra cứu bệnh án & xét nghiệm cá nhân"}
+            </div>
           </div>
-
-          {canPrescribe && (
-            <button
-              type="button"
-              onClick={() => {
-                if (selectedRecord) setRxPatientId(selectedRecord.patient_id);
-                setRxModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-            >
-              <Pill size={15} weight="bold" aria-hidden="true" />
-              Kê đơn thuốc
-            </button>
-          )}
-
-          {canAdminExport && (
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={() => void handleExportAdminRecords()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer disabled:opacity-50"
-            >
-              <DownloadSimple size={15} weight="bold" aria-hidden="true" />
-              {exporting ? "Đang xuất…" : "Xuất hồ sơ toàn viện"}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {canPrescribe && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedRecord) setRxPatientId(selectedRecord.patient_id);
+                  setRxModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
+              >
+                <Pill size={14} weight="bold" aria-hidden="true" />
+                Kê đơn thuốc
+              </button>
+            )}
+            {canAdminExport && (
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleExportAdminRecords()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer disabled:opacity-50"
+              >
+                <DownloadSimple size={14} weight="bold" aria-hidden="true" />
+                {exporting ? "Đang xuất…" : "Xuất toàn viện"}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Thanh tìm kiếm nhanh (phím tắt `/`) */}
+      {/* Tìm kiếm nhanh */}
       <div className="relative max-w-md">
         <MagnifyingGlass
           size={15}
@@ -619,7 +667,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
           <button
             type="button"
             onClick={() => setSearchQuery("")}
-            aria-label="Xóa từ khóa tìm kiếm"
+            aria-label="Xóa từ khóa"
             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <X size={14} weight="bold" aria-hidden="true" />
@@ -642,15 +690,12 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
 
       {/* SUBVIEW 1: HỒ SƠ BỆNH ÁN MASTER-DETAIL */}
       {subView === "records" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Danh sách bệnh án */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <div className="lg:col-span-5 surface-card rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
+            <div className="px-4 py-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <FileText size={16} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
-                <h2 className="text-xs font-semibold text-[var(--text-primary)]">
-                  Danh sách hồ sơ trong phạm vi quyền
-                </h2>
+                <FileText size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                <h2 className="text-xs font-semibold text-[var(--text-primary)]">Danh sách hồ sơ bệnh án</h2>
               </div>
               <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
                 {filteredRecords.length}/{records.length}
@@ -671,7 +716,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                 Không có hồ sơ bệnh án nào phù hợp bộ lọc.
               </div>
             ) : (
-              <div className="divide-y divide-[var(--border-default)] max-h-[540px] overflow-y-auto">
+              <div className="divide-y divide-[var(--border-default)] max-h-[560px] overflow-y-auto">
                 {filteredRecords.map((rec) => {
                   const active = selectedRecord?.id === rec.id;
                   return (
@@ -709,7 +754,6 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
             )}
           </div>
 
-          {/* Chi tiết bệnh án & Thao tác lâm sàng thật */}
           <div className="lg:col-span-7 surface-card rounded-xl p-5">
             <AnimatePresence mode="wait">
               {selectedRecord ? (
@@ -806,7 +850,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                           type="button"
                           disabled={savingRecord}
                           onClick={() => setEditingRecord(false)}
-                          className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                          className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
                         >
                           Hủy
                         </button>
@@ -831,12 +875,24 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                         </div>
                       </div>
 
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                      {/* Thẻ sinh hiệu trực quan đã phân tách */}
+                      <div className="space-y-2">
+                        <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          <Heartbeat size={14} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
                           Chỉ số sinh hiệu
                         </div>
-                        <div className="text-xs font-mono text-[var(--text-primary)] surface-subtle rounded-lg px-3 py-2.5">
-                          {selectedRecord.vitals_summary}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                          {selectedVitals.map((v, idx) => (
+                            <div key={idx} className="surface-subtle rounded-lg px-3 py-2.5">
+                              <div className="text-[11px] text-[var(--text-muted)]">{v.label}</div>
+                              <div className="mt-0.5 flex items-baseline gap-1 font-mono">
+                                <span className="text-sm font-bold text-[var(--text-primary)] tabular-nums">
+                                  {v.value}
+                                </span>
+                                {v.unit && <span className="text-[11px] text-[var(--text-secondary)]">{v.unit}</span>}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
 
@@ -848,6 +904,29 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                           {selectedRecord.clinical_notes}
                         </p>
                       </div>
+
+                      {/* Đơn thuốc vừa kê trong phiên cho bệnh nhân này */}
+                      {selectedPatientRx.length > 0 && (
+                        <div className="border-t border-[var(--border-default)] pt-3.5 space-y-2">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                            <Pill size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                            Đơn thuốc vừa kê trong phiên ({selectedPatientRx.length})
+                          </div>
+                          <div className="space-y-2">
+                            {selectedPatientRx.map((rx) => (
+                              <div key={rx.id} className="surface-subtle rounded-lg p-3 text-xs space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-[var(--text-primary)]">{rx.medication_name}</span>
+                                  <span className="font-mono text-[11px] badge-brand px-2 py-0.5 rounded-md">
+                                    {rx.dosage}
+                                  </span>
+                                </div>
+                                <div className="text-[var(--text-secondary)]">{rx.instructions}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Tra cứu kết quả xét nghiệm thực tế */}
                       <div className="border-t border-[var(--border-default)] pt-4 space-y-3">
@@ -872,9 +951,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                           <div className="surface-subtle rounded-lg p-3.5 text-xs space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-semibold text-[var(--text-primary)]">{labResult.test_name}</span>
-                              <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                Lab #{labResult.id}
-                              </span>
+                              <span className="font-mono text-[11px] text-[var(--text-muted)]">Lab #{labResult.id}</span>
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               <div>
@@ -884,7 +961,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
                                 </span>
                               </div>
                               <div>
-                                <span className="text-[var(--text-muted)]">Ngưỡng tham chiếu: </span>
+                                <span className="text-[var(--text-muted)]">Tham chiếu: </span>
                                 <span className="font-mono text-[var(--text-secondary)]">
                                   {labResult.reference_range}
                                 </span>
@@ -911,9 +988,9 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
       ) : (
         /* SUBVIEW 2: DANH BẠ BỆNH NHÂN */
         <div className="surface-card rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
+          <div className="px-4 py-2.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/70 flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Users size={16} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+              <Users size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
               <h2 className="text-xs font-semibold text-[var(--text-primary)]">Danh bạ bệnh nhân trong phạm vi quyền</h2>
             </div>
             <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
@@ -951,7 +1028,7 @@ export function EhrWorkspace({ gatewayUrl, token, user, onAuthSuccess }: Props) 
         </div>
       )}
 
-      {/* MODAL KÊ ĐƠN THUỐC THẬT */}
+      {/* MODAL KÊ ĐƠN THUỐC */}
       <AnimatePresence>
         {rxModalOpen && (
           <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">

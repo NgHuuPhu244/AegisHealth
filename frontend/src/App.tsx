@@ -2,15 +2,22 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   ArrowClockwise,
-  FirstAidKit,
+  ChartBar,
+  ClipboardText,
+  FileText,
   GlobeHemisphereEast,
+  List,
   Moon,
+  Pulse,
   ShieldCheck,
+  SidebarSimple,
   SignOut,
   Sun,
+  UserCircle,
+  Users,
   X,
 } from "@phosphor-icons/react";
-import { EhrWorkspace } from "./components/EhrWorkspace";
+import { EhrWorkspace, type EhrSubView } from "./components/EhrWorkspace";
 import { SocWorkspace, type SocSubTab } from "./components/SocWorkspace";
 import { ToastProvider, useToast } from "./components/ui/ToastProvider";
 import {
@@ -24,26 +31,43 @@ type ActiveView = "ehr" | "soc";
 type ThemeMode = "light" | "dark";
 
 const THEME_STORAGE_KEY = "aegishealth_theme";
+const SIDEBAR_STORAGE_KEY = "aegishealth_sidebar_collapsed";
 const VALID_SOC_TABS: SocSubTab[] = ["live", "sessions", "analytics", "reports"];
+const VALID_EHR_TABS: EhrSubView[] = ["records", "patients"];
 
-function readUrlState(): { view: ActiveView; socTab: SocSubTab } {
+function readUrlState(): { view: ActiveView; socTab: SocSubTab; ehrTab: EhrSubView } {
   const params = new URLSearchParams(window.location.search);
   const view: ActiveView = params.get("view") === "ehr" ? "ehr" : "soc";
-  const rawTab = params.get("tab") as SocSubTab | null;
-  const socTab: SocSubTab = rawTab && VALID_SOC_TABS.includes(rawTab) ? rawTab : "live";
-  return { view, socTab };
+  const rawTab = params.get("tab");
+  const socTab: SocSubTab =
+    view === "soc" && rawTab && VALID_SOC_TABS.includes(rawTab as SocSubTab)
+      ? (rawTab as SocSubTab)
+      : "live";
+  const ehrTab: EhrSubView =
+    view === "ehr" && rawTab && VALID_EHR_TABS.includes(rawTab as EhrSubView)
+      ? (rawTab as EhrSubView)
+      : "records";
+  return { view, socTab, ehrTab };
 }
 
-function writeUrlState(view: ActiveView, socTab: SocSubTab) {
+function writeUrlState(view: ActiveView, socTab: SocSubTab, ehrTab: EhrSubView) {
   const url = new URL(window.location.href);
   url.searchParams.set("view", view);
-  if (view === "soc") {
-    url.searchParams.set("tab", socTab);
-  } else {
-    url.searchParams.delete("tab");
-  }
+  url.searchParams.set("tab", view === "soc" ? socTab : ehrTab);
   window.history.replaceState({}, "", url.toString());
 }
+
+const SOC_NAV_ITEMS: Array<{ id: SocSubTab; label: string; Icon: typeof Pulse }> = [
+  { id: "live", label: "Tổng quan & Sự cố", Icon: Pulse },
+  { id: "sessions", label: "Phiên sống & Cô lập", Icon: Users },
+  { id: "analytics", label: "Phân tích ML", Icon: ChartBar },
+  { id: "reports", label: "Báo cáo & Audit", Icon: ClipboardText },
+];
+
+const EHR_NAV_ITEMS: Array<{ id: EhrSubView; label: string; Icon: typeof FileText }> = [
+  { id: "records", label: "Hồ sơ Bệnh án", Icon: FileText },
+  { id: "patients", label: "Danh bạ Bệnh nhân", Icon: Users },
+];
 
 function AppShell() {
   const { pushToast } = useToast();
@@ -51,13 +75,19 @@ function AppShell() {
 
   const [activeView, setActiveView] = useState<ActiveView>(initial.view);
   const [socTab, setSocTab] = useState<SocSubTab>(initial.socTab);
+  const [ehrTab, setEhrTab] = useState<EhrSubView>(initial.ehrTab);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
     return saved === "dark" ? "dark" : "light";
   });
 
   const [gatewayUrl, setGatewayUrl] = useState<string>(() => getDefaultGatewayUrl());
-  const [editingGateway, setEditingGateway] = useState(false);
+  const [gatewayModalOpen, setGatewayModalOpen] = useState(false);
   const [draftGateway, setDraftGateway] = useState(gatewayUrl);
 
   const [token, setToken] = useState<string | null>(null);
@@ -69,34 +99,54 @@ function AppShell() {
   }, [theme]);
 
   useEffect(() => {
-    writeUrlState(activeView, socTab);
-  }, [activeView, socTab]);
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? "1" : "0");
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    writeUrlState(activeView, socTab, ehrTab);
+  }, [activeView, socTab, ehrTab]);
 
   useEffect(() => {
     function onPopState() {
       const next = readUrlState();
       setActiveView(next.view);
       setSocTab(next.socTab);
+      setEhrTab(next.ehrTab);
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
-    if (!editingGateway) return;
+    if (!gatewayModalOpen && !mobileMenuOpen) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setEditingGateway(false);
+      if (e.key === "Escape") {
+        setGatewayModalOpen(false);
+        setMobileMenuOpen(false);
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editingGateway]);
+  }, [gatewayModalOpen, mobileMenuOpen]);
+
+  function navigateSoc(tab: SocSubTab) {
+    setActiveView("soc");
+    setSocTab(tab);
+    setMobileMenuOpen(false);
+  }
+
+  function navigateEhr(tab: EhrSubView) {
+    setActiveView("ehr");
+    setEhrTab(tab);
+    setMobileMenuOpen(false);
+  }
 
   function handleSaveGateway(e: React.FormEvent) {
     e.preventDefault();
     if (!draftGateway.trim()) return;
     const saved = saveGatewayUrl(draftGateway);
     setGatewayUrl(saved);
-    setEditingGateway(false);
+    setGatewayModalOpen(false);
     pushToast({
       tone: "info",
       title: "Đã cập nhật địa chỉ AI Gateway",
@@ -108,7 +158,7 @@ function AppShell() {
     const restored = resetGatewayUrl();
     setGatewayUrl(restored);
     setDraftGateway(restored);
-    setEditingGateway(false);
+    setGatewayModalOpen(false);
     pushToast({
       tone: "info",
       title: "Đã khôi phục địa chỉ Gateway mặc định",
@@ -119,14 +169,192 @@ function AppShell() {
   function handleLogout() {
     setToken(null);
     setUser(null);
-    pushToast({
-      tone: "info",
-      title: "Đã đăng xuất phiên EHR",
-    });
+    pushToast({ tone: "info", title: "Đã đăng xuất phiên EHR" });
+  }
+
+  const pageTitle =
+    activeView === "soc"
+      ? SOC_NAV_ITEMS.find((i) => i.id === socTab)?.label ?? "Trung tâm SOC AI"
+      : EHR_NAV_ITEMS.find((i) => i.id === ehrTab)?.label ?? "Cổng Hồ sơ Y tế";
+  const sectionLabel = activeView === "soc" ? "Trung tâm SOC AI" : "Cổng Hồ sơ Y tế";
+
+  function renderSidebarContent(isMobileDrawer: boolean) {
+    const compact = !isMobileDrawer && sidebarCollapsed;
+    return (
+      <div className="flex flex-col h-full">
+        {/* Thương hiệu */}
+        <div
+          className={`h-[52px] shrink-0 px-3 flex items-center border-b border-[var(--border-default)] ${
+            compact ? "justify-center" : "justify-between"
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 shrink-0 rounded-lg bg-[var(--accent-brand)] text-white flex items-center justify-center">
+              <ShieldCheck size={18} weight="fill" aria-hidden="true" />
+            </div>
+            {!compact && (
+              <div className="leading-tight min-w-0">
+                <div className="font-bold text-sm tracking-tight text-[var(--text-primary)] truncate">
+                  AegisHealth
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)] truncate">
+                  EHR &amp; AI API Security
+                </div>
+              </div>
+            )}
+          </div>
+          {isMobileDrawer ? (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Đóng trình đơn"
+              className="rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X size={16} weight="bold" aria-hidden="true" />
+            </button>
+          ) : (
+            !compact && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(true)}
+                title="Thu gọn thanh bên"
+                aria-label="Thu gọn thanh bên"
+                className="rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <SidebarSimple size={16} weight="duotone" aria-hidden="true" />
+              </button>
+            )
+          )}
+        </div>
+
+        {/* Danh mục điều hướng 2 miền rõ ràng */}
+        <nav aria-label="Điều hướng hệ thống" className="flex-1 overflow-y-auto p-2.5 space-y-5">
+          {/* Nhóm 1: Trung tâm SOC AI */}
+          <div className="space-y-1">
+            {!compact && (
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Trung tâm SOC AI
+              </div>
+            )}
+            {SOC_NAV_ITEMS.map(({ id, label, Icon }) => {
+              const active = activeView === "soc" && socTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  title={compact ? label : undefined}
+                  onClick={() => navigateSoc(id)}
+                  className={`relative w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors ${
+                    compact ? "justify-center" : ""
+                  } ${
+                    active
+                      ? "text-[var(--accent-brand-text)] font-semibold"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={isMobileDrawer ? "mobile-nav-active" : "sidebar-nav-active"}
+                      transition={{ type: "spring", stiffness: 450, damping: 35 }}
+                      className="absolute inset-0 rounded-lg bg-[var(--accent-brand-soft)] border border-[var(--accent-brand-border)]"
+                    />
+                  )}
+                  <Icon size={17} weight={active ? "fill" : "duotone"} className="relative z-10 shrink-0" aria-hidden="true" />
+                  {!compact && <span className="relative z-10 truncate">{label}</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Nhóm 2: Cổng Hồ sơ Y tế */}
+          <div className="space-y-1 pt-2 border-t border-[var(--border-default)]">
+            {!compact && (
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Cổng Bệnh viện (EHR)
+              </div>
+            )}
+            {EHR_NAV_ITEMS.map(({ id, label, Icon }) => {
+              const active = activeView === "ehr" && ehrTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  title={compact ? label : undefined}
+                  onClick={() => navigateEhr(id)}
+                  className={`relative w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors ${
+                    compact ? "justify-center" : ""
+                  } ${
+                    active
+                      ? "text-[var(--accent-brand-text)] font-semibold"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={isMobileDrawer ? "mobile-nav-active" : "sidebar-nav-active"}
+                      transition={{ type: "spring", stiffness: 450, damping: 35 }}
+                      className="absolute inset-0 rounded-lg bg-[var(--accent-brand-soft)] border border-[var(--accent-brand-border)]"
+                    />
+                  )}
+                  <Icon size={17} weight={active ? "fill" : "duotone"} className="relative z-10 shrink-0" aria-hidden="true" />
+                  {!compact && <span className="relative z-10 truncate">{label}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Chân thanh bên: LAN Gateway & Theme */}
+        <div className="p-2.5 border-t border-[var(--border-default)] space-y-1.5">
+          {compact && !isMobileDrawer && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="Mở rộng thanh bên"
+              aria-label="Mở rộng thanh bên"
+              className="w-full flex items-center justify-center rounded-lg p-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <SidebarSimple size={17} weight="duotone" aria-hidden="true" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setDraftGateway(gatewayUrl);
+              setGatewayModalOpen(true);
+            }}
+            title={`AI Gateway: ${gatewayUrl}`}
+            className={`w-full flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-mono text-[var(--text-secondary)] hover:border-[var(--accent-brand)] hover:text-[var(--text-primary)] cursor-pointer ${
+              compact ? "justify-center" : ""
+            }`}
+          >
+            <GlobeHemisphereEast size={15} weight="duotone" className="text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+            {!compact && <span className="truncate">{gatewayUrl.replace(/^https?:\/\//, "")}</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+            title={theme === "light" ? "Chuyển sang chế độ tối SOC" : "Chuyển sang chế độ sáng Clinical"}
+            className={`w-full flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer ${
+              compact ? "justify-center" : ""
+            }`}
+          >
+            {theme === "light" ? (
+              <Moon size={15} weight="duotone" className="shrink-0" aria-hidden="true" />
+            ) : (
+              <Sun size={15} weight="duotone" className="shrink-0" aria-hidden="true" />
+            )}
+            {!compact && <span>{theme === "light" ? "Chế độ tối SOC" : "Chế độ sáng Clinical"}</span>}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="min-h-[100dvh] flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 rounded-lg bg-[var(--accent-brand)] px-3 py-2 text-xs font-semibold text-white"
@@ -134,199 +362,191 @@ function AppShell() {
         Bỏ qua điều hướng tới nội dung chính
       </a>
 
-      {/* Thanh điều hướng cố định 1 dòng, chiều cao đúng 64px */}
-      <header className="sticky top-0 z-30 h-16 bg-[var(--bg-surface)]/95 backdrop-blur-xs border-b border-[var(--border-default)] transition-colors">
-        <div className="max-w-[1440px] h-full mx-auto px-4 sm:px-6 flex items-center justify-between gap-3">
-          {/* Nhận diện thương hiệu */}
+      {/* Desktop Left Sidebar */}
+      <aside
+        className={`hidden lg:flex flex-col shrink-0 sticky top-0 h-[100dvh] bg-[var(--bg-surface)] border-r border-[var(--border-default)] transition-[width] duration-200 ${
+          sidebarCollapsed ? "w-[68px]" : "w-[228px]"
+        }`}
+      >
+        {renderSidebarContent(false)}
+      </aside>
+
+      {/* Mobile Slide-Over Drawer */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMobileMenuOpen(false)}
+              className="absolute inset-0 bg-slate-950/55"
+            />
+            <motion.aside
+              initial={{ x: -240 }}
+              animate={{ x: 0 }}
+              exit={{ x: -240 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-[240px] h-full bg-[var(--bg-surface)] border-r border-[var(--border-default)]"
+            >
+              {renderSidebarContent(true)}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Vùng làm việc chính bên phải */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Topbar ngữ cảnh siêu mỏng 52px */}
+        <header className="sticky top-0 z-30 h-[52px] bg-[var(--bg-surface)]/95 backdrop-blur-xs border-b border-[var(--border-default)] px-4 sm:px-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-9 w-9 shrink-0 rounded-lg bg-[var(--accent-brand)] text-white flex items-center justify-center">
-              <ShieldCheck size={20} weight="fill" aria-hidden="true" />
-            </div>
-            <div className="leading-tight min-w-0">
-              <div className="font-bold text-sm sm:text-base tracking-tight text-[var(--text-primary)] truncate">
-                AegisHealth
-              </div>
-              <div className="text-[11px] text-[var(--text-muted)] hidden md:block truncate">
-                Hồ sơ Y tế &amp; AI Phòng thủ Phân quyền API
-              </div>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Mở trình đơn điều hướng"
+              className="lg:hidden rounded-lg p-1.5 border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <List size={18} weight="bold" aria-hidden="true" />
+            </button>
+            <div className="flex items-center gap-2 text-xs min-w-0">
+              <span className="text-[var(--text-muted)] hidden sm:inline truncate">{sectionLabel}</span>
+              <span className="text-[var(--text-muted)] hidden sm:inline">/</span>
+              <h1 className="font-semibold text-sm text-[var(--text-primary)] truncate">{pageTitle}</h1>
             </div>
           </div>
 
-          {/* Chuyển đổi không gian EHR ↔ SOC bằng Shared-Element layoutId */}
-          <nav
-            aria-label="Phân hệ chính"
-            className="inline-flex items-center rounded-lg bg-[var(--bg-subtle)] p-1 border border-[var(--border-default)]"
-          >
-            {(
-              [
-                { id: "ehr", label: "Cổng Hồ sơ Y tế", Icon: FirstAidKit },
-                { id: "soc", label: "Trung tâm SOC AI", Icon: ShieldCheck },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const isActive = activeView === id;
-              return (
+          <div className="flex items-center gap-2 shrink-0">
+            {user && (
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] px-2.5 py-1 text-xs">
+                  <UserCircle size={15} weight="duotone" className="text-[var(--accent-brand)]" aria-hidden="true" />
+                  <span className="font-medium text-[var(--text-primary)] max-w-[140px] truncate">
+                    {user.full_name}
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded badge-brand">
+                    {user.role}
+                  </span>
+                </span>
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => setActiveView(id)}
-                  className={`relative inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                    isActive
-                      ? "text-[var(--accent-brand-text)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
+                  onClick={handleLogout}
+                  aria-label="Đăng xuất phiên EHR"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
                 >
-                  {isActive && (
-                    <motion.span
-                      layoutId="top-nav-pill"
-                      transition={{ type: "spring", stiffness: 440, damping: 34 }}
-                      className="absolute inset-0 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)]"
-                      style={{ boxShadow: "var(--shadow-card)" }}
-                    />
-                  )}
-                  <Icon size={15} weight="duotone" className="relative z-10" aria-hidden="true" />
-                  <span className="relative z-10">{label}</span>
+                  <SignOut size={14} weight="bold" aria-hidden="true" />
+                  <span className="hidden md:inline">Đăng xuất</span>
                 </button>
-              );
-            })}
-          </nav>
+              </div>
+            )}
 
-          {/* Thanh công cụ phải: LAN Gateway, Light/Dark, User */}
-          <div className="flex items-center gap-2">
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftGateway(gatewayUrl);
-                  setEditingGateway((v) => !v);
-                }}
-                title="Đổi địa chỉ AI Gateway khi chạy 3 máy mạng LAN"
-                aria-label="Cấu hình địa chỉ AI Gateway"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-mono text-[var(--text-secondary)] hover:border-[var(--accent-brand)] hover:text-[var(--text-primary)] active:scale-[0.98] transition-transform cursor-pointer"
-              >
-                <GlobeHemisphereEast
-                  size={15}
-                  weight="duotone"
-                  className="text-[var(--accent-brand)] shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="hidden lg:inline max-w-[200px] truncate">{gatewayUrl}</span>
-              </button>
-
-              <AnimatePresence>
-                {editingGateway && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 4, scale: 0.98 }}
-                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                    className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] surface-card rounded-xl p-3.5 z-40 space-y-2.5"
-                    style={{ boxShadow: "var(--shadow-modal)" }}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[var(--text-primary)]">
-                        Địa chỉ AI Security Gateway
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setEditingGateway(false)}
-                        aria-label="Đóng"
-                        className="rounded-md p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                      >
-                        <X size={14} weight="bold" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <form onSubmit={handleSaveGateway} className="space-y-2">
-                      <input
-                        type="url"
-                        value={draftGateway}
-                        onChange={(e) => setDraftGateway(e.target.value)}
-                        spellCheck={false}
-                        placeholder="http://192.168.1.55:8000"
-                        className="w-full rounded-lg aegis-input px-2.5 py-1.5 text-xs font-mono"
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={handleResetGateway}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-default)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-                        >
-                          <ArrowClockwise size={13} aria-hidden="true" />
-                          Mặc định
-                        </button>
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] active:scale-[0.98] transition-transform cursor-pointer"
-                        >
-                          Áp dụng
-                        </button>
-                      </div>
-                    </form>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Chuyển đổi Light Clinical ↔ SOC Night-Watch Dark */}
             <button
               type="button"
               onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
               aria-label={theme === "light" ? "Bật chế độ tối SOC Night-Watch" : "Chuyển về chế độ sáng Clinical"}
-              title={theme === "light" ? "Chế độ tối (SOC Night-Watch)" : "Chế độ sáng (Light Clinical)"}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-brand)] active:scale-[0.96] transition-transform cursor-pointer"
+              className="lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] cursor-pointer"
             >
-              {theme === "light" ? (
-                <Moon size={16} weight="duotone" aria-hidden="true" />
-              ) : (
-                <Sun size={16} weight="duotone" aria-hidden="true" />
-              )}
+              {theme === "light" ? <Moon size={16} weight="duotone" /> : <Sun size={16} weight="duotone" />}
             </button>
-
-            {user && (
-              <button
-                type="button"
-                onClick={handleLogout}
-                aria-label="Đăng xuất phiên EHR"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-transform cursor-pointer"
-              >
-                <SignOut size={14} weight="bold" aria-hidden="true" />
-                <span className="hidden sm:inline">Đăng xuất</span>
-              </button>
-            )}
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Nội dung chính với chuyển cảnh crossfade mượt */}
-      <main id="main-content" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeView}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-          >
-            {activeView === "ehr" ? (
-              <EhrWorkspace
-                gatewayUrl={gatewayUrl}
-                token={token}
-                user={user}
-                onAuthSuccess={(tk, u) => {
-                  setToken(tk);
-                  setUser(u);
-                }}
-              />
-            ) : (
-              <SocWorkspace
-                gatewayUrl={gatewayUrl}
-                activeTab={socTab}
-                onTabChange={setSocTab}
-                adminBearerToken={user?.role === "ADMIN" ? token : null}
-              />
-            )}
-          </motion.div>
-        </AnimatePresence>
-      </main>
+        {/* Nội dung chính với chuyển cảnh crossfade mượt */}
+        <main id="main-content" className="flex-1 w-full max-w-[1520px] mx-auto px-4 sm:px-5 py-4">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeView}
+              initial={{ opacity: 0, y: 5 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {activeView === "ehr" ? (
+                <EhrWorkspace
+                  gatewayUrl={gatewayUrl}
+                  token={token}
+                  user={user}
+                  subView={ehrTab}
+                  onSubViewChange={setEhrTab}
+                  onAuthSuccess={(tk, u) => {
+                    setToken(tk);
+                    setUser(u);
+                  }}
+                />
+              ) : (
+                <SocWorkspace
+                  gatewayUrl={gatewayUrl}
+                  activeTab={socTab}
+                  onTabChange={setSocTab}
+                  adminBearerToken={user?.role === "ADMIN" ? token : null}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
+
+      {/* Modal cấu hình địa chỉ LAN Gateway */}
+      <AnimatePresence>
+        {gatewayModalOpen && (
+          <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setGatewayModalOpen(false)}
+              className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.98, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.98, y: 4 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-full max-w-sm surface-card rounded-xl p-4 space-y-3"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  Địa chỉ AI Security Gateway (LAN)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setGatewayModalOpen(false)}
+                  aria-label="Đóng"
+                  className="rounded-md p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X size={14} weight="bold" aria-hidden="true" />
+                </button>
+              </div>
+              <form onSubmit={handleSaveGateway} className="space-y-3">
+                <input
+                  type="url"
+                  value={draftGateway}
+                  onChange={(e) => setDraftGateway(e.target.value)}
+                  spellCheck={false}
+                  placeholder="http://192.168.1.55:8000"
+                  className="w-full rounded-lg aegis-input px-3 py-2 text-xs font-mono"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetGateway}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-default)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  >
+                    <ArrowClockwise size={13} aria-hidden="true" />
+                    Mặc định
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[var(--accent-brand)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-brand-hover)] cursor-pointer"
+                  >
+                    Áp dụng
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
