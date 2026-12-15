@@ -22,6 +22,7 @@ import {
   evaluateSpo2Status,
   evaluateTempStatus,
   normalizeVietnamese,
+  parseVitalsToForm,
   serializeSoapNote,
   serializeVitalsFromForm,
   type Icd10Entry,
@@ -30,10 +31,18 @@ import {
 } from "../../lib/clinicalData";
 import type { PatientItem, UserSummary } from "../../types";
 
+export interface RecordPrefillData {
+  appointmentId?: number;
+  patientId?: number;
+  vitalsRaw?: string | null;
+  chiefComplaint?: string;
+}
+
 interface Props {
   open: boolean;
   patients: PatientItem[];
   defaultPatientId: number;
+  prefill?: RecordPrefillData | null;
   doctor: UserSummary;
   saving: boolean;
   onClose: () => void;
@@ -45,7 +54,8 @@ interface Props {
       vitals_summary: string;
       clinical_notes: string;
     },
-    openPrescriptionAfter: boolean
+    openPrescriptionAfter: boolean,
+    linkedAppointmentId?: number
   ) => Promise<void>;
 }
 
@@ -62,6 +72,7 @@ export function CreateRecordModal({
   open,
   patients,
   defaultPatientId,
+  prefill,
   doctor,
   saving,
   onClose,
@@ -91,22 +102,24 @@ export function CreateRecordModal({
 
   useEffect(() => {
     if (!open) return;
-    setPatientId(defaultPatientId || patients[0]?.id || 1);
+    setPatientId(prefill?.patientId || defaultPatientId || patients[0]?.id || 1);
     setPatientSearch("");
     setIcdSearch("");
     setIcdDropdownOpen(false);
     setIcd10Code("");
     setDiagnosis("");
     setSecondaryDiagnosis("");
-    setVitals(DEFAULT_VITALS_FORM);
-    setChiefComplaint("");
+    setVitals(
+      prefill?.vitalsRaw ? { ...DEFAULT_VITALS_FORM, ...parseVitalsToForm(prefill.vitalsRaw) } : DEFAULT_VITALS_FORM
+    );
+    setChiefComplaint(prefill?.chiefComplaint || "");
     setAllergyHistory(NO_ALLERGY_TEXT);
     setExamination("");
     setTreatmentPlan("");
     setFollowUp("7 ngày");
     setOpenRxAfter(false);
     setFormError(null);
-  }, [open, defaultPatientId, patients]);
+  }, [open, defaultPatientId, prefill, patients]);
 
   useEffect(() => {
     if (!open) return;
@@ -238,7 +251,8 @@ export function CreateRecordModal({
         vitals_summary: vitalsPreview,
         clinical_notes: formattedNotes,
       },
-      openRxAfter
+      openRxAfter,
+      prefill?.appointmentId
     );
   }
 

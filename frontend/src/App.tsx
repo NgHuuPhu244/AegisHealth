@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   ArrowClockwise,
+  CalendarBlank,
   ChartBar,
   ClipboardText,
   FileText,
@@ -14,6 +15,7 @@ import {
   SignOut,
   Sun,
   UserCircle,
+  UserGear,
   Users,
   X,
 } from "@phosphor-icons/react";
@@ -43,7 +45,7 @@ type ThemeMode = "light" | "dark";
 const THEME_STORAGE_KEY = "aegishealth_theme";
 const SIDEBAR_STORAGE_KEY = "aegishealth_sidebar_collapsed";
 const VALID_SOC_TABS: SocSubTab[] = ["live", "sessions", "analytics", "reports"];
-const VALID_EHR_TABS: EhrSubView[] = ["records", "patients"];
+const VALID_EHR_TABS: EhrSubView[] = ["records", "patients", "appointments", "admin"];
 
 interface ParsedRoute {
   authMode: AuthMode;
@@ -97,9 +99,16 @@ const SOC_NAV_ITEMS: Array<{ id: SocSubTab; label: string; Icon: typeof Pulse }>
   { id: "reports", label: "Báo cáo & Audit", Icon: ClipboardText },
 ];
 
-const EHR_NAV_ITEMS: Array<{ id: EhrSubView; label: string; Icon: typeof FileText }> = [
+const EHR_NAV_ITEMS: Array<{
+  id: EhrSubView;
+  label: string;
+  Icon: typeof FileText;
+  adminOnly?: boolean;
+}> = [
+  { id: "appointments", label: "Lịch khám & Hàng đợi", Icon: CalendarBlank },
   { id: "records", label: "Hồ sơ Bệnh án", Icon: FileText },
   { id: "patients", label: "Danh bạ Bệnh nhân", Icon: Users },
+  { id: "admin", label: "Quản trị Bệnh viện", Icon: UserGear, adminOnly: true },
 ];
 
 function AppShell() {
@@ -144,6 +153,8 @@ function AppShell() {
   const isAuthenticated = Boolean(token && user);
   const isAdmin = user?.role === "ADMIN";
   const effectiveView: ActiveView = isAdmin ? activeView : "ehr";
+  const effectiveEhrTab: EhrSubView = !isAdmin && ehrTab === "admin" ? "records" : ehrTab;
+  const visibleEhrNavItems = EHR_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -197,13 +208,13 @@ function AppShell() {
       return;
     }
 
-    writeWorkspaceUrl(effectiveView, socTab, ehrTab);
+    writeWorkspaceUrl(effectiveView, socTab, effectiveEhrTab);
     const title =
       effectiveView === "soc"
         ? SOC_NAV_ITEMS.find((i) => i.id === socTab)?.label ?? "Trung tâm SOC AI"
-        : EHR_NAV_ITEMS.find((i) => i.id === ehrTab)?.label ?? "Cổng Hồ sơ Y tế";
+        : EHR_NAV_ITEMS.find((i) => i.id === effectiveEhrTab)?.label ?? "Cổng Hồ sơ Y tế";
     document.title = `${title} · AegisHealth`;
-  }, [isAuthenticated, authMode, effectiveView, socTab, ehrTab]);
+  }, [isAuthenticated, authMode, effectiveView, socTab, effectiveEhrTab]);
 
   useEffect(() => {
     function onPopState() {
@@ -329,6 +340,7 @@ function AppShell() {
   }
 
   function navigateEhr(tab: EhrSubView) {
+    if (tab === "admin" && !isAdmin) return;
     setActiveView("ehr");
     setEhrTab(tab);
     setMobileMenuOpen(false);
@@ -362,7 +374,7 @@ function AppShell() {
   const pageTitle =
     effectiveView === "soc"
       ? SOC_NAV_ITEMS.find((i) => i.id === socTab)?.label ?? "Trung tâm SOC AI"
-      : EHR_NAV_ITEMS.find((i) => i.id === ehrTab)?.label ?? "Cổng Hồ sơ Y tế";
+      : EHR_NAV_ITEMS.find((i) => i.id === effectiveEhrTab)?.label ?? "Cổng Hồ sơ Y tế";
   const sectionLabel = effectiveView === "soc" ? "Trung tâm SOC AI" : "Cổng Hồ sơ Y tế";
 
   function renderSidebarContent(isMobileDrawer: boolean) {
@@ -466,8 +478,8 @@ function AppShell() {
                 Cổng Bệnh viện (EHR)
               </div>
             )}
-            {EHR_NAV_ITEMS.map(({ id, label, Icon }) => {
-              const active = effectiveView === "ehr" && ehrTab === id;
+            {visibleEhrNavItems.map(({ id, label, Icon }) => {
+              const active = effectiveView === "ehr" && effectiveEhrTab === id;
               return (
                 <button
                   key={id}
@@ -739,8 +751,8 @@ function AppShell() {
                         gatewayUrl={gatewayUrl}
                         token={token}
                         user={user}
-                        subView={ehrTab}
-                        onSubViewChange={setEhrTab}
+                        subView={effectiveEhrTab}
+                        onSubViewChange={navigateEhr}
                         onSessionRevoked={handleSessionRevoked}
                       />
                     )}

@@ -653,6 +653,14 @@ def create_gateway_app(
             qp_pid = (request.query_params.get("patient_id") or "").strip()
             if qp_pid.isdigit():
                 resource_type, resource_id = "patient", int(qp_pid)
+        if (
+            resource_type is None
+            and full_path == "/api/v1/appointments"
+            and request.method.upper() == "POST"
+            and isinstance(body_json, dict)
+            and str(body_json.get("patient_id", "")).isdigit()
+        ):
+            resource_type, resource_id = "patient", int(body_json["patient_id"])
         resource_ctx = (
             await ctx_client.get_resource_context(resource_type, resource_id)
             if resource_type and resource_id is not None
@@ -834,6 +842,18 @@ def create_gateway_app(
 
         if is_register_post and upstream.status_code in {201, 409}:
             register_guard.record_attempt(client_ip)
+
+        # Đồng bộ ABAC tức thì (0 giây): xóa TTL cache ngữ cảnh mỗi khi Admin đổi phân công/ca trực hoặc hoàn tất lịch khám/bệnh án
+        if (
+            request.method.upper() in {"POST", "PATCH", "PUT", "DELETE"}
+            and upstream.status_code in {200, 201}
+            and (
+                full_path.startswith("/api/v1/admin/")
+                or full_path.startswith("/api/v1/appointments")
+                or full_path == "/api/v1/records"
+            )
+        ):
+            ctx_client.clear_cache()
 
         # Nếu người dùng vừa đổi mật khẩu thành công (200), thu hồi ngay JWT cũ (jti cũ) để vô hiệu hóa phiên cũ
         is_change_password_post = full_path == "/api/v1/auth/change-password" and request.method.upper() == "POST"

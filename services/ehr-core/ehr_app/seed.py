@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import (
+    Appointment,
     Department,
     DoctorPatientAssignment,
     LabResult,
@@ -18,6 +19,41 @@ from .security import hash_password
 DEFAULT_DEMO_PASSWORD = "Aegis@123"
 
 
+def _seed_sample_appointments_if_empty(db: Session) -> None:
+    if db.scalar(select(Appointment).limit(1)) is not None:
+        return
+    p1 = db.get(Patient, 1)
+    p4 = db.get(Patient, 4)
+    if p1 is None or p4 is None:
+        return
+    samples = [
+        Appointment(
+            patient_id=p4.id,
+            department_id=p4.department_id,
+            assigned_doctor_id=None,
+            triage_nurse_id=None,
+            reason="Khám định kỳ hở van hai lá, đôi lúc hồi hộp nhẹ cuối ngày.",
+            preferred_date="2026-12-16",
+            priority="NORMAL",
+            status="WAITING",
+        ),
+        Appointment(
+            patient_id=p1.id,
+            department_id=p1.department_id,
+            assigned_doctor_id=2 if db.get(User, 2) is not None else None,
+            triage_nurse_id=5 if db.get(User, 5) is not None else None,
+            reason="Đo huyết áp tại nhà sáng nay tăng 146/90 mmHg, hơi đau đầu vùng gáy.",
+            preferred_date="2026-12-15",
+            priority="URGENT",
+            triage_vitals="HA 146/90 mmHg | Mạch 82 l/p | SpO2 98% | Nhiệt độ 36.7 °C | Nhịp thở 18 l/p",
+            triage_notes="Đã sàng lọc sinh hiệu tại quầy Điều dưỡng, ưu tiên chuyển BS. Trần Quang Minh.",
+            status="TRIAGED",
+        ),
+    ]
+    db.add_all(samples)
+    db.commit()
+
+
 def seed_database(db: Session) -> None:
     """Khởi tạo dữ liệu bệnh viện mẫu thực tế (idempotent — chỉ tạo nếu DB đang trống)."""
     existing_dept = db.scalar(select(Department).limit(1))
@@ -25,6 +61,7 @@ def seed_database(db: Session) -> None:
         if db.get(LabSecurityConfig, 1) is None:
             db.add(LabSecurityConfig(id=1))
             db.commit()
+        _seed_sample_appointments_if_empty(db)
         return
 
     # 1. Khoa phòng
@@ -232,3 +269,4 @@ def seed_database(db: Session) -> None:
         )
     )
     db.commit()
+    _seed_sample_appointments_if_empty(db)

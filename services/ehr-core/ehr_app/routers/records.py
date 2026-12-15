@@ -16,6 +16,7 @@ from ..models import (
 )
 from ..schemas import (
     ExportRecordsOut,
+    LabResultCreate,
     LabResultOut,
     MedicalRecordOut,
     PatientOut,
@@ -192,6 +193,12 @@ def get_record(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ bệnh án.")
 
+    if record.status == "FINALIZED" and current_user.role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Hồ sơ bệnh án đã được chốt (FINALIZED), không thể chỉnh sửa hồi tố.",
+        )
+
     lab_cfg = _get_lab_config(db)
 
     # Khi TẮT lỗ hổng BOLA, EHR kiểm tra chặt chủ sở hữu đối với PATIENT và khoa đối với NURSE.
@@ -230,6 +237,12 @@ def update_record(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ bệnh án.")
 
+    if record.status == "FINALIZED" and current_user.role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Hồ sơ bệnh án đã được chốt (FINALIZED), không thể chỉnh sửa hồi tố.",
+        )
+
     lab_cfg = _get_lab_config(db)
 
     if current_user.role == "PATIENT" and not lab_cfg.vuln_bfla_endpoints:
@@ -266,6 +279,34 @@ def update_record(
     )
     assert record is not None
     return _serialize_record(record, mass_assigned=applied_sensitive)
+
+
+@router.post("/records/{record_id}/finalize", response_model=MedicalRecordOut)
+def finalize_record(
+    record_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Chốt / đóng hồ sơ bệnh án (ACTIVE -> FINALIZED) để khóa chỉnh sửa hồi tố."""
+    lab_cfg = _get_lab_config(db)
+    if current_user.role not in {"DOCTOR", "ADMIN"} and not lab_cfg.vuln_bfla_endpoints:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ Bác sĩ hoặc Quản trị viên mới có quyền chốt hồ sơ bệnh án.",
+        )
+
+    record = db.scalar(
+        select(MedicalRecord)
+        .options(joinedload(MedicalRecord.patient), joinedload(MedicalRecord.department))
+        .where(MedicalRecord.id == record_id)
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ bệnh án.")
+
+    record.status = "FINALIZED"
+    db.commit()
+    db.refresh(record)
+    return _serialize_record(record)
 
 
 @router.get("/lab-results", response_model=list[LabResultOut])
@@ -327,6 +368,47 @@ def list_lab_results(
         )
         for lab in labs
     ]
+
+
+@router.post("/lab-results", response_model=LabResultOut, status_code=status.HTTP_201_CREATED)
+def create_lab_result(
+    payload: LabResultCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Bác sĩ / Điều dưỡng / Quản trị viên nhập kết quả xét nghiệm cận lâm sàng mới."""
+    lab_cfg = _get_lab_config(db)
+    if current_user.role not in {"DOCTOR", "NURSE", "ADMIN"} and not lab_cfg.vuln_bfla_endpoints:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ nhân viên y tế (Bác sĩ/Điều dưỡng/Quản trị) mới được nhập kết quả xét nghiệm.",
+        )
+
+    patient = db.get(Patient, payload.patient_id)
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bệnh nhân.")
+
+    lab = LabResult(
+        patient_id=patient.id,
+        department_id=patient.department_id,
+        test_name=payload.test_name.strip(),
+        result_value=payload.result_value.strip(),
+        reference_range=payload.reference_range.strip(),
+        interpretation=payload.interpretation.strip(),
+    )
+    db.add(lab)
+    db.commit()
+    db.refresh(lab)
+    return LabResultOut(
+        id=lab.id,
+        patient_id=lab.patient_id,
+        department_id=lab.department_id,
+        test_name=lab.test_name,
+        result_value=lab.result_value,
+        reference_range=lab.reference_range,
+        interpretation=lab.interpretation,
+        collected_at=lab.collected_at,
+    )
 
 
 @router.get("/lab-results/{result_id}", response_model=LabResultOut)

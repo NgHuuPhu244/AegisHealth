@@ -1,9 +1,14 @@
 import type {
   AblationStudyResponse,
   ActiveSessionsResponse,
+  AdminUserItem,
+  AppointmentItem,
+  AssignmentItem,
   AuditVerifyResult,
   BenchmarkResponse,
   BlockedIpItem,
+  DepartmentItem,
+  DoctorOptionItem,
   EventFilterParams,
   ExportRecordsResponse,
   FeedbackSummary,
@@ -353,6 +358,213 @@ export async function exportAdminRecordsApi(
     headers: { Authorization: `Bearer ${token}` },
   });
   return unwrapJson<ExportRecordsResponse>(res, "Không thể xuất hồ sơ toàn viện");
+}
+
+export async function finalizeRecordApi(
+  gatewayUrl: string,
+  token: string,
+  recordId: number
+): Promise<MedicalRecord> {
+  const res = await fetch(`${gatewayUrl}/api/v1/records/${recordId}/finalize`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<MedicalRecord>(res, "Không thể chốt hồ sơ bệnh án");
+}
+
+export async function createLabResultApi(
+  gatewayUrl: string,
+  token: string,
+  payload: {
+    patient_id: number;
+    test_name: string;
+    result_value: string;
+    reference_range: string;
+    interpretation: string;
+  }
+): Promise<LabResultItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/lab-results`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<LabResultItem>(res, "Không thể lưu phiếu xét nghiệm");
+}
+
+export async function fetchDepartmentsApi(gatewayUrl: string, token: string): Promise<DepartmentItem[]> {
+  const res = await fetch(`${gatewayUrl}/api/v1/departments`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<DepartmentItem[]>(res, "Không tải được danh sách chuyên khoa");
+}
+
+export async function fetchDoctorsApi(
+  gatewayUrl: string,
+  token: string,
+  departmentId?: number
+): Promise<DoctorOptionItem[]> {
+  const qs = departmentId ? `?department_id=${departmentId}` : "";
+  const res = await fetch(`${gatewayUrl}/api/v1/doctors${qs}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<DoctorOptionItem[]>(res, "Không tải được danh sách bác sĩ");
+}
+
+export async function fetchAppointmentsApi(gatewayUrl: string, token: string): Promise<AppointmentItem[]> {
+  const res = await fetch(`${gatewayUrl}/api/v1/appointments`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<AppointmentItem[]>(res, "Không tải được danh sách lịch khám");
+}
+
+export async function createAppointmentApi(
+  gatewayUrl: string,
+  token: string,
+  payload: { department_id: number; reason: string; preferred_date: string; patient_id?: number }
+): Promise<AppointmentItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/appointments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<AppointmentItem>(res, "Không thể đăng ký lịch khám");
+}
+
+export async function triageAppointmentApi(
+  gatewayUrl: string,
+  token: string,
+  appointmentId: number,
+  payload: {
+    triage_vitals: string;
+    priority: string;
+    triage_notes?: string;
+    assigned_doctor_id?: number | null;
+  }
+): Promise<AppointmentItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/appointments/${appointmentId}/triage`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<AppointmentItem>(res, "Không thể cập nhật sàng lọc Triage");
+}
+
+export async function updateAppointmentStatusApi(
+  gatewayUrl: string,
+  token: string,
+  appointmentId: number,
+  payload: { status: "IN_EXAM" | "COMPLETED" | "CANCELLED"; medical_record_id?: number }
+): Promise<AppointmentItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/appointments/${appointmentId}/status`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<AppointmentItem>(res, "Không cập nhật được trạng thái lượt khám");
+}
+
+export async function fetchAdminUsersApi(gatewayUrl: string, token: string): Promise<AdminUserItem[]> {
+  const res = await fetch(`${gatewayUrl}/api/v1/admin/users`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<AdminUserItem[]>(res, "Không tải được danh sách nhân sự bệnh viện");
+}
+
+export async function createAdminUserApi(
+  gatewayUrl: string,
+  token: string,
+  payload: {
+    full_name: string;
+    email: string;
+    password: string;
+    role: string;
+    department_id: number | null;
+    shift_start_hour: number;
+    shift_end_hour: number;
+  }
+): Promise<AdminUserItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/admin/users`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<AdminUserItem>(res, "Không tạo được tài khoản nhân sự");
+}
+
+export async function patchAdminUserApi(
+  gatewayUrl: string,
+  token: string,
+  userId: number,
+  payload: {
+    full_name?: string;
+    department_id?: number | null;
+    shift_start_hour?: number;
+    shift_end_hour?: number;
+    is_active?: boolean;
+  }
+): Promise<AdminUserItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/admin/users/${userId}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<AdminUserItem>(res, "Không cập nhật được thông tin nhân sự");
+}
+
+export async function fetchAdminAssignmentsApi(
+  gatewayUrl: string,
+  token: string
+): Promise<AssignmentItem[]> {
+  const res = await fetch(`${gatewayUrl}/api/v1/admin/assignments`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return unwrapJson<AssignmentItem[]>(res, "Không tải được danh sách phân công");
+}
+
+export async function createAdminAssignmentApi(
+  gatewayUrl: string,
+  token: string,
+  payload: { doctor_user_id: number; patient_id: number }
+): Promise<AssignmentItem> {
+  const res = await fetch(`${gatewayUrl}/api/v1/admin/assignments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  return unwrapJson<AssignmentItem>(res, "Không thể gán phân công bác sĩ");
+}
+
+export async function deleteAdminAssignmentApi(
+  gatewayUrl: string,
+  token: string,
+  assignmentId: number
+): Promise<void> {
+  const res = await fetch(`${gatewayUrl}/api/v1/admin/assignments/${assignmentId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  await unwrapJson(res, "Không thể thu hồi phân công bác sĩ");
 }
 
 // ============================================================

@@ -36,11 +36,23 @@ Các giá trị `role` hợp lệ: `PATIENT`, `NURSE`, `DOCTOR`, `ADMIN`.
 | `GET` | `/api/v1/records` | Danh sách bệnh án trong phạm vi quyền | Đã đăng nhập |
 | `POST` | `/api/v1/records` | Tạo hồ sơ bệnh án mới *(điểm kiểm thử BFLA)* | `DOCTOR`, `ADMIN` |
 | `GET` | `/api/v1/records/{record_id}` | Chi tiết 1 hồ sơ bệnh án *(điểm kiểm thử BOLA & Insider)* | Chủ sở hữu / Bác sĩ phụ trách / Điều dưỡng cùng khoa / Admin |
-| `PATCH` | `/api/v1/records/{record_id}` | Cập nhật ghi chú / sinh hiệu *(điểm kiểm thử BOPLA / Mass Assignment)* | `DOCTOR`, `NURSE`, `ADMIN` |
+| `PATCH` | `/api/v1/records/{record_id}` | Cập nhật ghi chú / sinh hiệu *(điểm kiểm thử BOPLA / Mass Assignment; trả `409` nếu bệnh án đã `FINALIZED` với non-ADMIN)* | `DOCTOR`, `NURSE`, `ADMIN` |
+| `POST` | `/api/v1/records/{record_id}/finalize` | Chốt hồ sơ bệnh án (`ACTIVE` → `FINALIZED`), khóa chỉnh sửa theo quy chuẩn EMR *(điểm kiểm thử BFLA)* | `DOCTOR`, `ADMIN` |
 | `GET` | `/api/v1/lab-results` | Danh sách kết quả xét nghiệm (hỗ trợ `?patient_id=`, kiểm thử BOLA) | Đã đăng nhập (theo phạm vi quyền) |
+| `POST` | `/api/v1/lab-results` | Nhập kết quả xét nghiệm cận lâm sàng mới *(điểm kiểm thử BFLA)* | `DOCTOR`, `NURSE`, `ADMIN` |
 | `GET` | `/api/v1/lab-results/{result_id}` | Chi tiết kết quả xét nghiệm *(điểm kiểm thử BOLA)* | Chủ sở hữu / Bác sĩ / Điều dưỡng cùng khoa / Admin |
 | `GET` | `/api/v1/prescriptions` | Danh sách đơn thuốc lưu DB thật (hỗ trợ `?patient_id=`, kiểm thử BOLA) | Đã đăng nhập (theo phạm vi quyền) |
 | `POST` | `/api/v1/prescriptions` | Kê đơn thuốc *(điểm kiểm thử BFLA)* | `DOCTOR`, `ADMIN` |
+| `GET` | `/api/v1/departments` | Danh sách chuyên khoa bệnh viện | Đã đăng nhập |
+| `GET` | `/api/v1/doctors` | Danh sách bác sĩ đang hoạt động (hỗ trợ `?department_id=`) | Đã đăng nhập |
+| `GET` | `/api/v1/appointments` | Danh sách lịch khám & hàng đợi theo vai trò (`PATIENT` chỉ thấy của mình, `NURSE`/`DOCTOR` theo khoa hoặc phân công, `ADMIN` toàn viện) | Đã đăng nhập |
+| `POST` | `/api/v1/appointments` | Đặt lịch khám bệnh (`WAITING`) — kiểm thử BOLA nếu bệnh nhân cố đặt hộ `patient_id` khác | Đã đăng nhập |
+| `PATCH` | `/api/v1/appointments/{id}/triage` | Điều dưỡng đo sinh hiệu sàng lọc, đặt mức ưu tiên (`NORMAL`/`URGENT`), chuyển phòng Bác sĩ (`TRIAGED`) và tự động tạo phân công ABAC *(điểm kiểm thử BFLA)* | `NURSE`, `DOCTOR`, `ADMIN` |
+| `PATCH` | `/api/v1/appointments/{id}/status` | Bác sĩ tiếp nhận (`IN_EXAM`), hoàn tất gắn bệnh án (`COMPLETED` + `medical_record_id`) hoặc bệnh nhân hủy lịch `WAITING` (`CANCELLED`) | Theo vai trò |
+| `GET` / `POST` | `/api/v1/admin/users` | Xem toàn bộ tài khoản & cấp tài khoản nhân sự y tế (`DOCTOR`/`NURSE`/`ADMIN`) kèm khoa và ca trực ABAC *(điểm kiểm thử BFLA)* | `ADMIN` |
+| `PATCH` | `/api/v1/admin/users/{user_id}` | Sửa chuyên khoa, khung giờ ca trực ABAC hoặc khóa/mở `is_active` (xóa cache AI Gateway ngay 0 giây) | `ADMIN` |
+| `GET` / `POST` | `/api/v1/admin/assignments` | Xem & gán phân công Bác sĩ – Bệnh nhân (đồng bộ ngữ cảnh ABAC 0 giây với AI Gateway) | `ADMIN` |
+| `DELETE` | `/api/v1/admin/assignments/{id}` | Thu hồi phân công Bác sĩ – Bệnh nhân (xóa cache AI Gateway ngay 0 giây) | `ADMIN` |
 | `GET` | `/api/v1/admin/export-records` | Xuất toàn bộ hồ sơ bệnh án hệ thống *(điểm kiểm thử BFLA)* | `ADMIN` |
 
 ---

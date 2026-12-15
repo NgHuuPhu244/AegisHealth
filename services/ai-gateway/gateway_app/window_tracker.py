@@ -196,13 +196,24 @@ class SlidingWindowTracker:
         is_sensitive_endpoint = int(
             any(
                 seg in path
-                for seg in ("/api/v1/records", "/api/v1/lab-results", "/api/v1/prescriptions", "/api/v1/admin/")
+                for seg in (
+                    "/api/v1/records",
+                    "/api/v1/lab-results",
+                    "/api/v1/prescriptions",
+                    "/api/v1/appointments",
+                    "/api/v1/admin/",
+                )
             )
         )
+        is_triage_endpoint = path.startswith("/api/v1/appointments/") and path.endswith("/triage")
+        is_finalize_endpoint = path.startswith("/api/v1/records/") and path.endswith("/finalize")
         is_admin_or_privileged_endpoint = int(
             path.startswith("/api/v1/admin/")
             or (path == "/api/v1/prescriptions" and method_upper == "POST")
             or (path == "/api/v1/records" and method_upper == "POST")
+            or (path == "/api/v1/lab-results" and method_upper == "POST")
+            or (is_triage_endpoint and method_upper == "PATCH")
+            or (is_finalize_endpoint and method_upper == "POST")
             or (path.startswith("/api/v1/records/") and method_upper in {"PATCH", "PUT", "DELETE"})
         )
 
@@ -213,6 +224,12 @@ class SlidingWindowTracker:
         elif path == "/api/v1/prescriptions" and method_upper == "POST" and role not in {"DOCTOR", "ADMIN"}:
             role_endpoint_mismatch = 1
         elif path == "/api/v1/records" and method_upper == "POST" and role not in {"DOCTOR", "ADMIN"}:
+            role_endpoint_mismatch = 1
+        elif is_finalize_endpoint and method_upper == "POST" and role not in {"DOCTOR", "ADMIN"}:
+            role_endpoint_mismatch = 1
+        elif path == "/api/v1/lab-results" and method_upper == "POST" and role not in {"DOCTOR", "NURSE", "ADMIN"}:
+            role_endpoint_mismatch = 1
+        elif is_triage_endpoint and method_upper == "PATCH" and role not in {"NURSE", "DOCTOR", "ADMIN"}:
             role_endpoint_mismatch = 1
         elif path.startswith("/api/v1/records/") and method_upper in {"PATCH", "PUT", "DELETE"} and role == "PATIENT":
             role_endpoint_mismatch = 1
@@ -248,15 +265,25 @@ class SlidingWindowTracker:
             if not (start_h <= hour < end_h):
                 off_shift_access = 1
 
-        # Phát hiện tín hiệu BOPLA / Mass Assignment (quét đệ quy cả JSON lồng nhau)
+        # Phát hiện tín hiệu BOPLA / Mass Assignment (quét đệ quy cả JSON lồng nhau, tôn trọng schema hợp lệ từng endpoint)
         suspicious_body_field_count = 0
         if body_json is not None and http_method_write:
-            forbidden_fields = (
+            forbidden_fields = set(
                 SENSITIVE_BODY_FIELDS | PATCH_ONLY_SENSITIVE_FIELDS
                 if method_upper in {"PATCH", "PUT"}
                 else SENSITIVE_BODY_FIELDS
             )
-            suspicious_body_field_count = _count_suspicious_body_fields(body_json, forbidden_fields)
+            if path.startswith("/api/v1/admin/") and role == "ADMIN":
+                forbidden_fields.clear()
+            elif path == "/api/v1/appointments" and method_upper == "POST":
+                forbidden_fields.discard("department_id")
+            elif is_triage_endpoint and method_upper == "PATCH":
+                forbidden_fields.discard("assigned_doctor_id")
+            elif path.startswith("/api/v1/appointments/") and path.endswith("/status") and method_upper == "PATCH":
+                forbidden_fields.discard("status")
+
+            if forbidden_fields:
+                suspicious_body_field_count = _count_suspicious_body_fields(body_json, forbidden_fields)
 
         current_sample = WindowSample(
             ts=now,

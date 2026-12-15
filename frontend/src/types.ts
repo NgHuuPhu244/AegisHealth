@@ -78,6 +78,73 @@ export interface ExportRecordsResponse {
   }>;
 }
 
+export interface DepartmentItem {
+  id: number;
+  code: string;
+  name: string;
+}
+
+export interface DoctorOptionItem {
+  id: number;
+  full_name: string;
+  email: string;
+  department_id: number | null;
+  department_name: string | null;
+  shift_start_hour: number;
+  shift_end_hour: number;
+}
+
+export interface AppointmentItem {
+  id: number;
+  patient_id: number;
+  patient_code: string;
+  patient_name: string;
+  patient_gender: string;
+  patient_dob: string;
+  patient_phone: string;
+  department_id: number;
+  department_name: string;
+  assigned_doctor_id: number | null;
+  assigned_doctor_name: string | null;
+  triage_nurse_id: number | null;
+  triage_nurse_name: string | null;
+  medical_record_id: number | null;
+  reason: string;
+  preferred_date: string;
+  priority: "NORMAL" | "URGENT" | string;
+  triage_vitals: string | null;
+  triage_notes: string | null;
+  status: "WAITING" | "TRIAGED" | "IN_EXAM" | "COMPLETED" | "CANCELLED" | string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminUserItem {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  department_id: number | null;
+  department_name: string | null;
+  shift_start_hour: number;
+  shift_end_hour: number;
+  is_active: boolean;
+  assigned_patient_count: number;
+  created_at: string;
+}
+
+export interface AssignmentItem {
+  id: number;
+  doctor_user_id: number;
+  doctor_name: string;
+  doctor_email: string;
+  doctor_department_name: string | null;
+  patient_id: number;
+  patient_code: string;
+  patient_name: string;
+  patient_department_name: string | null;
+}
+
 export interface GatewayHealth {
   status: string;
   service: string;

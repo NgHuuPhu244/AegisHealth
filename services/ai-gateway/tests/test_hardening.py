@@ -537,3 +537,159 @@ def test_gateway_proxy_secret_boundary_and_query_patient_bola():
         assert bola.headers["X-Aegis-Class"] == "BOLA_IDOR"
 
 
+def test_closed_loop_hospital_workflow_zero_false_positives_and_bfla_blocks():
+    """Ở chế độ ENFORCE: luồng Đặt lịch -> Triage -> Lập bệnh án -> Xét nghiệm -> Chốt bệnh án đạt 0% False Positive, còn tấn công BOLA/BFLA bị chặn ngay."""
+    with _make_client(mode="ENFORCE", clock_hour=10) as client:
+        # Nâng ngưỡng auto_revoke lên 99.5 để test tuần tự nhiều mũi tấn công bằng cùng 1 phiên bệnh nhân
+        client.patch("/gateway/policy", json={"auto_revoke_threshold": 99.5})
+
+        pt_h = {"Authorization": f"Bearer {_login(client, 'bn.an@aegishealth.vn')}"}
+        nurse_h = {"Authorization": f"Bearer {_login(client, 'dd.hoa@aegishealth.vn')}"}
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+
+        # 1. Bệnh nhân đặt lịch hợp lệ (có department_id trong body) -> 201 ALLOW (0% False Positive BOPLA)
+        ap_res = client.post(
+            "/api/v1/appointments",
+            headers=pt_h,
+            json={"department_id": 1, "preferred_date": "2026-12-22", "reason": "Khám tim mạch định kỳ"},
+        )
+        assert ap_res.status_code == 201, ap_res.text
+        assert ap_res.headers["X-Aegis-Decision"] == "ALLOW"
+        ap_id = ap_res.json()["id"]
+
+        # 2. Bệnh nhân cố BOLA đặt lịch hộ patient_id=2 -> bị Gateway chặn 403 BOLA_IDOR
+        bola_ap = client.post(
+            "/api/v1/appointments",
+            headers=pt_h,
+            json={"patient_id": 2, "department_id": 1, "preferred_date": "2026-12-22", "reason": "BOLA"},
+        )
+        assert bola_ap.status_code == 403
+        assert bola_ap.headers["X-Aegis-Class"] == "BOLA_IDOR"
+
+        # 3. Bệnh nhân cố leo thang đặc quyền BFLA vào Triage, Lab Results, Finalize & Admin Users -> 403 BFLA
+        bfla_triage = client.patch(
+            f"/api/v1/appointments/{ap_id}/triage",
+            headers=pt_h,
+            json={"triage_vitals": "HA 120/80", "priority": "URGENT"},
+        )
+        assert bfla_triage.status_code == 403
+        assert bfla_triage.headers["X-Aegis-Class"] == "BFLA"
+
+        bfla_lab = client.post(
+            "/api/v1/lab-results",
+            headers=pt_h,
+            json={
+                "patient_id": 1,
+                "test_name": "CRP",
+                "result_value": "1.0",
+                "reference_range": "<5",
+                "interpretation": "Fake",
+            },
+        )
+        assert bfla_lab.status_code == 403
+        assert bfla_lab.headers["X-Aegis-Class"] == "BFLA"
+
+        bfla_fin = client.post("/api/v1/records/1/finalize", headers=pt_h)
+        assert bfla_fin.status_code == 403
+        assert bfla_fin.headers["X-Aegis-Class"] == "BFLA"
+
+        bfla_admin = client.post(
+            "/api/v1/admin/users",
+            headers=pt_h,
+            json={
+                "full_name": "Hacker",
+                "email": "hacker@evil.vn",
+                "password": "Password@123",
+                "role": "ADMIN",
+                "shift_start_hour": 0,
+                "shift_end_hour": 24,
+            },
+        )
+        assert bfla_admin.status_code == 403
+        assert bfla_admin.headers["X-Aegis-Class"] == "BFLA"
+
+        # 4. Điều dưỡng Triage hợp lệ (có assigned_doctor_id) & nhập xét nghiệm -> ALLOW
+        tri = client.patch(
+            f"/api/v1/appointments/{ap_id}/triage",
+            headers=nurse_h,
+            json={
+                "triage_vitals": "HA 130/82 mmHg | Mạch 76 l/p | SpO2 99%",
+                "priority": "NORMAL",
+                "assigned_doctor_id": 2,
+            },
+        )
+        assert tri.status_code == 200, tri.text
+        assert tri.headers["X-Aegis-Decision"] == "ALLOW"
+
+        lab_ok = client.post(
+            "/api/v1/lab-results",
+            headers=nurse_h,
+            json={
+                "patient_id": 1,
+                "test_name": "Công thức máu (CBC)",
+                "result_value": "WBC 7.2 G/L",
+                "reference_range": "4.0–10.0 G/L",
+                "interpretation": "Trong giới hạn bình thường",
+            },
+        )
+        assert lab_ok.status_code == 201, lab_ok.text
+        assert lab_ok.headers["X-Aegis-Decision"] == "ALLOW"
+
+        # 5. Bác sĩ hoàn tất lượt khám (có status trong body) & chốt bệnh án -> ALLOW
+        done = client.patch(
+            f"/api/v1/appointments/{ap_id}/status",
+            headers=doc_h,
+            json={"status": "COMPLETED", "medical_record_id": 1},
+        )
+        assert done.status_code == 200, done.text
+        assert done.headers["X-Aegis-Decision"] == "ALLOW"
+
+        fin_ok = client.post("/api/v1/records/1/finalize", headers=doc_h)
+        assert fin_ok.status_code == 200, fin_ok.text
+        assert fin_ok.headers["X-Aegis-Decision"] == "ALLOW"
+
+
+def test_dynamic_abac_zero_second_cache_invalidation_on_assignment():
+    """Admin gán hoặc thu hồi phân công Bác sĩ – Bệnh nhân -> AI Gateway xóa cache ABAC trong 0 giây, nhận diện ngay lập tức."""
+    with _make_client(mode="MONITOR", clock_hour=10) as client:
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+        admin_h = {"Authorization": f"Bearer {_login(client, 'admin@aegishealth.vn')}"}
+
+        # 1. Làm ấm bộ nhớ đệm context cache của bs.minh (Tim mạch) trên bệnh án #1
+        warm = client.get("/api/v1/records/1", headers=doc_h)
+        assert warm.status_code == 200
+
+        # Trước khi gán: bs.minh truy cập bệnh án #5 (Thần kinh) -> unassigned_patient_access = 1
+        before = client.get("/api/v1/records/5", headers=doc_h)
+        assert before.status_code == 200
+        ev_before = client.get("/gateway/events", params={"limit": 1}).json()[0]
+        assert ev_before["features"]["unassigned_patient_access"] == 1
+
+        # 2. Admin gán bs.minh (#2) hội chẩn bệnh nhân #5 -> Gateway tự động xóa context cache (0 giây!)
+        assigned = client.post(
+            "/api/v1/admin/assignments",
+            headers=admin_h,
+            json={"doctor_user_id": 2, "patient_id": 5},
+        )
+        assert assigned.status_code == 201, assigned.text
+        assert assigned.headers["X-Aegis-Decision"] == "ALLOW"
+        assign_id = assigned.json()["id"]
+
+        # Ngay lập tức (không chờ 30s TTL): bs.minh xem lại bệnh án #5 -> unassigned_patient_access = 0!
+        after_assign = client.get("/api/v1/records/5", headers=doc_h)
+        assert after_assign.status_code == 200
+        ev_assigned = client.get("/gateway/events", params={"limit": 1}).json()[0]
+        assert ev_assigned["features"]["unassigned_patient_access"] == 0
+
+        # 3. Admin thu hồi phân công -> Gateway xóa cache tức thì -> unassigned_patient_access trở lại 1 ngay!
+        revoked = client.delete(f"/api/v1/admin/assignments/{assign_id}", headers=admin_h)
+        assert revoked.status_code == 200
+        assert revoked.headers["X-Aegis-Decision"] == "ALLOW"
+
+        after_revoke = client.get("/api/v1/records/5", headers=doc_h)
+        assert after_revoke.status_code == 200
+        ev_revoked = client.get("/gateway/events", params={"limit": 1}).json()[0]
+        assert ev_revoked["features"]["unassigned_patient_access"] == 1
+
+
+

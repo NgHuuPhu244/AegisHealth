@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from .config import Settings, get_settings
 from .database import Base, ensure_mysql_database_exists, make_session_factory
 from .models import LabSecurityConfig
-from .routers import auth, health, internal, records
+from .routers import admin, appointments, auth, health, internal, records
 from .seed import seed_database
 
 
@@ -77,6 +77,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(health.router)
     application.include_router(auth.router)
     application.include_router(records.router)
+    application.include_router(appointments.router)
+    application.include_router(admin.router)
     application.include_router(internal.router)
     return application
 

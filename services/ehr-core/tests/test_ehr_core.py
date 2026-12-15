@@ -289,4 +289,221 @@ def test_change_password_and_prescriptions_labs_create_record_rbac():
         )
 
 
+def test_closed_loop_appointment_triage_exam_lab_and_finalize():
+    """Kiểm chứng khép kín M1 + M3: BN đặt lịch -> Điều dưỡng Triage -> Bác sĩ khám, lập bệnh án, nhập xét nghiệm & chốt khóa sửa."""
+    with _make_test_client() as client:
+        # Bật chế độ phòng thủ chặt ở EHR Core để kiểm chứng RBAC trực tiếp
+        client.patch(
+            "/internal/lab-config",
+            headers={"X-Internal-Service-Key": "test-internal-key"},
+            json={
+                "vuln_bola_records": False,
+                "vuln_bfla_endpoints": False,
+                "vuln_bopla_mass_assignment": False,
+            },
+        )
+        pt_token = _login(client, "bn.an@aegishealth.vn")
+        nurse_token = _login(client, "dd.hoa@aegishealth.vn")
+        doc_token = _login(client, "bs.minh@aegishealth.vn")
+        admin_token = _login(client, "admin@aegishealth.vn")
+
+        pt_h = {"Authorization": f"Bearer {pt_token}"}
+        nurse_h = {"Authorization": f"Bearer {nurse_token}"}
+        doc_h = {"Authorization": f"Bearer {doc_token}"}
+        admin_h = {"Authorization": f"Bearer {admin_token}"}
+
+        # 1. Danh mục khoa & bác sĩ
+        depts = client.get("/api/v1/departments", headers=pt_h)
+        assert depts.status_code == 200 and len(depts.json()) >= 3
+        docs = client.get("/api/v1/doctors", headers=nurse_h)
+        assert docs.status_code == 200 and len(docs.json()) >= 2
+
+        # 2. Bệnh nhân đặt lịch khám Tim mạch (WAITING)
+        created_ap = client.post(
+            "/api/v1/appointments",
+            headers=pt_h,
+            json={
+                "department_id": 1,
+                "preferred_date": "2026-12-20",
+                "reason": "Đau tức ngực nhẹ khi gắng sức và đo huyết áp tại nhà 150/95",
+            },
+        )
+        assert created_ap.status_code == 201, created_ap.text
+        ap = created_ap.json()
+        assert ap["status"] == "WAITING"
+        ap_id = ap["id"]
+
+        # Bệnh nhân không được tự Triage hoặc nhập kết quả xét nghiệm
+        assert (
+            client.patch(
+                f"/api/v1/appointments/{ap_id}/triage",
+                headers=pt_h,
+                json={"triage_vitals": "HA 120/80 mmHg", "priority": "URGENT"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/lab-results",
+                headers=pt_h,
+                json={
+                    "patient_id": 1,
+                    "test_name": "CRP",
+                    "result_value": "2.0 mg/L",
+                    "reference_range": "< 5.0 mg/L",
+                    "interpretation": "Bình thường",
+                },
+            ).status_code
+            == 403
+        )
+
+        # 3. Điều dưỡng sàng lọc Triage + gắn Bác sĩ Minh (#2)
+        triaged = client.patch(
+            f"/api/v1/appointments/{ap_id}/triage",
+            headers=nurse_h,
+            json={
+                "triage_vitals": "HA 152/94 mmHg | Mạch 88 l/p | SpO2 98% | Nhiệt độ 36.8°C",
+                "priority": "URGENT",
+                "triage_notes": "Bệnh nhân tỉnh táo, huyết áp cao cần ưu tiên phòng khám số 1.",
+                "assigned_doctor_id": 2,
+            },
+        )
+        assert triaged.status_code == 200, triaged.text
+        assert triaged.json()["status"] == "TRIAGED"
+        assert triaged.json()["priority"] == "URGENT"
+        assert triaged.json()["assigned_doctor_id"] == 2
+
+        # 4. Điều dưỡng nhập kết quả xét nghiệm cận lâm sàng
+        lab = client.post(
+            "/api/v1/lab-results",
+            headers=nurse_h,
+            json={
+                "patient_id": 1,
+                "test_name": "Lipid máu toàn phần",
+                "result_value": "LDL 3.4 mmol/L",
+                "reference_range": "LDL < 2.6 mmol/L",
+                "interpretation": "Tăng LDL nhẹ",
+            },
+        )
+        assert lab.status_code == 201, lab.text
+
+        # 5. Bác sĩ tiếp nhận -> lập bệnh án -> hoàn tất lượt khám
+        in_exam = client.patch(f"/api/v1/appointments/{ap_id}/status", headers=doc_h, json={"status": "IN_EXAM"})
+        assert in_exam.status_code == 200 and in_exam.json()["status"] == "IN_EXAM"
+
+        rec = client.post(
+            "/api/v1/records",
+            headers=doc_h,
+            json={
+                "patient_id": 1,
+                "icd10_code": "I10",
+                "diagnosis": "Tăng huyết áp vô căn cơn nhẹ",
+                "vitals_summary": "HA 152/94 mmHg | Mạch 88 l/p | SpO2 98%",
+                "clinical_notes": "S - Lý do khám: Đau ngực nhẹ.\nP - Kế hoạch: Điều chỉnh liều Amlodipine.",
+            },
+        )
+        assert rec.status_code == 201, rec.text
+        rec_id = rec.json()["id"]
+
+        done_ap = client.patch(
+            f"/api/v1/appointments/{ap_id}/status",
+            headers=doc_h,
+            json={"status": "COMPLETED", "medical_record_id": rec_id},
+        )
+        assert done_ap.status_code == 200
+        assert done_ap.json()["status"] == "COMPLETED"
+        assert done_ap.json()["medical_record_id"] == rec_id
+
+        # 6. Chốt bệnh án (FINALIZED) -> Bác sĩ/Điều dưỡng sửa bị 409 Conflict; ADMIN vẫn có quyền hiệu chỉnh
+        fin = client.post(f"/api/v1/records/{rec_id}/finalize", headers=doc_h)
+        assert fin.status_code == 200
+        assert fin.json()["status"] == "FINALIZED"
+
+        locked_edit = client.patch(
+            f"/api/v1/records/{rec_id}",
+            headers=doc_h,
+            json={"clinical_notes": "Cố sửa sau khi đã chốt"},
+        )
+        assert locked_edit.status_code == 409
+
+        admin_edit = client.patch(
+            f"/api/v1/records/{rec_id}",
+            headers=admin_h,
+            json={"clinical_notes": "Hiệu chỉnh hành chính bởi Quản trị viên"},
+        )
+        assert admin_edit.status_code == 200
+
+
+def test_hospital_admin_staff_shifts_lock_and_assignments():
+    """Kiểm chứng M2: Chỉ ADMIN được tạo nhân sự, sửa ca trực, khóa/mở tài khoản và gán/thu hồi phân công Bác sĩ–BN."""
+    with _make_test_client() as client:
+        doc_h = {"Authorization": f"Bearer {_login(client, 'bs.minh@aegishealth.vn')}"}
+        admin_h = {"Authorization": f"Bearer {_login(client, 'admin@aegishealth.vn')}"}
+
+        # Non-admin bị chặn 403 trên mọi route /api/v1/admin/*
+        assert client.get("/api/v1/admin/users", headers=doc_h).status_code == 403
+        assert client.get("/api/v1/admin/assignments", headers=doc_h).status_code == 403
+
+        # Admin tạo bác sĩ mới kèm khung ca trực ABAC
+        created_doc = client.post(
+            "/api/v1/admin/users",
+            headers=admin_h,
+            json={
+                "full_name": "BS. Lê Hoàng Nam",
+                "email": "bs.nam@aegishealth.vn",
+                "password": "DoctorPass@2026",
+                "role": "DOCTOR",
+                "department_id": 2,
+                "shift_start_hour": 8,
+                "shift_end_hour": 17,
+            },
+        )
+        assert created_doc.status_code == 201, created_doc.text
+        new_doc_id = created_doc.json()["id"]
+
+        # Admin không thể tự khóa chính mình
+        me_admin = client.get("/api/v1/auth/me", headers=admin_h).json()
+        assert (
+            client.patch(f"/api/v1/admin/users/{me_admin['id']}", headers=admin_h, json={"is_active": False}).status_code
+            == 400
+        )
+
+        # Admin sửa ca trực & khóa bác sĩ mới -> bác sĩ bị khóa không thể login (403)
+        patched = client.patch(
+            f"/api/v1/admin/users/{new_doc_id}",
+            headers=admin_h,
+            json={"shift_start_hour": 6, "shift_end_hour": 14, "is_active": False},
+        )
+        assert patched.status_code == 200
+        assert patched.json()["shift_start_hour"] == 6
+        assert patched.json()["is_active"] is False
+
+        assert (
+            client.post("/api/v1/auth/login", json={"email": "bs.nam@aegishealth.vn", "password": "DoctorPass@2026"}).status_code
+            == 403
+        )
+
+        # Mở khóa lại -> đăng nhập bình thường
+        client.patch(f"/api/v1/admin/users/{new_doc_id}", headers=admin_h, json={"is_active": True})
+        assert (
+            client.post("/api/v1/auth/login", json={"email": "bs.nam@aegishealth.vn", "password": "DoctorPass@2026"}).status_code
+            == 200
+        )
+
+        # Gán & thu hồi phân công Bác sĩ – Bệnh nhân
+        assign = client.post(
+            "/api/v1/admin/assignments",
+            headers=admin_h,
+            json={"doctor_user_id": new_doc_id, "patient_id": 1},
+        )
+        assert assign.status_code == 201, assign.text
+        assign_id = assign.json()["id"]
+        assert any(a["id"] == assign_id for a in client.get("/api/v1/admin/assignments", headers=admin_h).json())
+
+        revoked = client.delete(f"/api/v1/admin/assignments/{assign_id}", headers=admin_h)
+        assert revoked.status_code == 200
+        assert not any(a["id"] == assign_id for a in client.get("/api/v1/admin/assignments", headers=admin_h).json())
+
+
+
 
